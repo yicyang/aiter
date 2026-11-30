@@ -22,7 +22,7 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
     - a `[slots, conv_dim, 3]` state pool;
     - 16-byte aligned rows;
     - 16-byte aligned slot stride;
-    - less than 2 GiB of `qkvz` and of the `v` output (32-bit buffer offsets);
+    - less than 2 GiB of `qkvz` (to the end of its last row) and of the `v` output (32-bit buffer offsets);
     - conv state slots that do not overlap (slot stride >= `conv_dim * 3`);
     - all tensors on the same GPU.
   - `qkvz_layout="interleaved"` (Qwen3-Next) has the same shapes but another element order: the probe returns False and the op raises `ValueError`.
@@ -147,7 +147,7 @@ None.
 
 ### Reviewed revision
 
-0bf32a0
+844747e
 
 ### Behavior and intent
 
