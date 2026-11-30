@@ -2,7 +2,7 @@
 
 - Open PR: https://github.com/ROCm/aiter/pull/8791 (draft; pushing the branch updates it)
 - Compare: https://github.com/ROCm/aiter/compare/main...yicyang:aiter:gdn-chunk-o-gfx942
-- Head branch: `yicyang:gdn-chunk-o-gfx942` @ `3e9fe1d` (1 commit, signed off)
+- Head branch: `yicyang:gdn-chunk-o-gfx942` @ `9dde19a` (1 commit, signed off)
 - Base: `ROCm/aiter:main` @ `c0dd72f10`
 - Title: `[Triton/Gluon] [gfx942] GDN chunk_o opt_vk: tile for Qwen3.8 shapes on 80-CU parts`
 - Labels: `ci:mi300x` (recommended)

@@ -31,7 +31,7 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
   - The per-token L2 norm (q/k heads only; v heads skip it) is a 16-lane DPP all-reduce, so there is no LDS.
   - Numerics follow the Triton kernels: products rounded to bf16, fp32 accumulation, SiLU, bf16 rounding.
   - The chunk-0 workgroup of a sequence writes the last 3 raw inputs back to its conv state slot.
-- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a `max_seqlen` case (exact, None and over-estimate give identical results), rejection cases for TP4 rows, the interleaved layout, a host-side state and overlapping slots. `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it.
+- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a `max_seqlen` case (exact, None and over-estimate give identical results), rejection cases for TP4 rows, the interleaved layout, a host-side state, overlapping slots and `has_initial_state` of another rank or dtype (it must be 1-D bool/int32/int64). `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it.
 - Inputs must be finite, with every activation x weight product below about 5e33: the bf16 rounding of products (Veltkamp split) overflows above that. A guard would add 22% VALU instructions to this VALU-bound kernel, so this is a documented input condition.
 
 Existing ops and dispatch are not changed.
@@ -147,7 +147,7 @@ None.
 
 ### Reviewed revision
 
-2c0ca45
+0bf32a0
 
 ### Behavior and intent
 
