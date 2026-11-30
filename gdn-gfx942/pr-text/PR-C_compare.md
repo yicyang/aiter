@@ -1,0 +1,22 @@
+# PR-C compare
+
+- Open PR: https://github.com/ROCm/aiter/pull/8804 (draft; pushing the branch updates it)
+- Compare: https://github.com/ROCm/aiter/compare/main...yicyang:aiter:gdn-prefill-front-gfx942
+- Head branch: `yicyang:gdn-prefill-front-gfx942` @ `af4997a` (1 commit, signed off)
+- Base: `ROCm/aiter:main` @ `c0dd72f10`
+- Title: `[FlyDSL] [gfx942] GDN prefill front: conv + split + q/k L2 norm in one launch`
+- Labels: `ci:mi300x` (required: without it, PR CI runs only gfx950 and skips every new gfx942 case)
+- Description: paste `PR-C_comments.md` as the PR body.
+
+## Scope
+
+New opt-in op. `gdn_prefill_front_supported()` accepts only gfx942 and the Qwen3.8 TP1/TP2 per-rank head counts (16/48, 8/24) with flat `[q|k|v|z]` channel-last rows, K = V = 128, conv width 4, bf16, aligned rows and conv-state slots, < 2 GiB `qkvz`; the op re-runs the probe and raises on a miss. TP4, TP8, Qwen3-Next and any other model keep the existing path. Nothing calls the op by default. Independent of PR-A and PR-B (branched from main).
+
+## Files changed
+
+```
+aiter/ops/flydsl/gdn_prefill.py                  | 186 +++++++++++++++
+ aiter/ops/flydsl/kernels/gdn_prefill_front.py    | 284 +++++++++++++++++++++++
+ op_tests/test_causal_conv1d_prefill_split_qkv.py | 235 ++++++++++++++++++-
+ 3 files changed, 704 insertions(+), 1 deletion(-)
+```

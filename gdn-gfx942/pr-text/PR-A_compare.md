@@ -1,0 +1,21 @@
+# PR-A compare
+
+- Open PR: https://github.com/ROCm/aiter/pull/8791 (draft; pushing the branch updates it)
+- Compare: https://github.com/ROCm/aiter/compare/main...yicyang:aiter:gdn-chunk-o-gfx942
+- Head branch: `yicyang:gdn-chunk-o-gfx942` @ `b683e2d` (1 commit, signed off)
+- Base: `ROCm/aiter:main` @ `c0dd72f10`
+- Title: `[Triton/Gluon] [gfx942] GDN chunk_o opt_vk: tile for Qwen3.8 shapes on 80-CU parts`
+- Labels: `ci:mi300x` (recommended)
+- Description: paste `PR-A_comments.md` as the PR body.
+
+## Scope
+
+Only the 4 exact Qwen3.8 shapes ((H, Hg) = (48,16), (24,8), (12,4), (6,2); K = V = 128; BT = 64) on 80-CU gfx942 (MI308X) get the new tile, through "dispatch" rules in `configs/gfx942/80cu/` and an `early_config_prune`. Every other shape (e.g. Qwen3-Next), head count and device keeps the previous default. Output is bit-identical.
+
+## Files changed
+
+```
+ .../gated_delta_net/prefill/chunk_o.py             | 47 +++++++++++++++++-
+ .../triton/attention/gated_delta_rule/DEFAULT.json | 58 ++++++++++++++++++++++
+ 2 files changed, 103 insertions(+), 2 deletions(-)
+```
