@@ -17,6 +17,7 @@ On gfx942 with an fp32 state, the Qwen3.5/3.8 linear-attention decode needs two 
     - the Qwen3.8 per-rank head counts `(num_k_heads, HV)` in `(16, 48), (8, 24), (4, 12)` (TP1/2/4);
     - the flat `[q|k|v|z]` layout;
     - bf16 activations, width-4 conv, fp32 `A_log`, fp32 `[slots, HV, 128, 128]` state;
+    - as many `ba` rows as `qkvz` rows, and a conv state pool with at least `conv_dim` channels;
     - every tensor on the same GPU.
   - The two ops re-run this probe and raise `ValueError` on a miss, so the kernels never run off gfx942 or off these shapes, even if a caller skips the probe.
   - `qkvz_layout` (default `"flat"`, same name as in the gfx950 `fused_gdn_decode_qkvz`): `"interleaved"` (Qwen3-Next) has the same shapes but another element order, so the probe returns False and the ops raise.
@@ -24,8 +25,8 @@ On gfx942 with an fp32 state, the Qwen3.5/3.8 linear-attention decode needs two 
   - Conv + SiLU with the same bf16 rounding as the Triton kernels. The conv state is shifted in place. The q/k channels, shared by `HV/H` workgroups, are written back by the last reader (per-(request, k-head) arrival counter, reset by that reader).
   - The 64 KB state slice is loaded with all 16 `dwordx4` loads issued before the first wait, with the `nt` cache policy.
   - Verify writes each step's state and conv window to the intermediate caches. Pad rows (`index < 0`) write a zero output and no cache.
-- An empty batch returns without a launch.
-- `op_tests/test_flydsl_linear_attention.py`: gfx942 cases against a torch reference, probe cases (host-side state, empty batch), and a summary table in `main()`.
+- The ops also check that every output, index and intermediate-cache tensor is on the input's GPU, that the intermediate conv window has at least `conv_dim` channels, and that verify gets 1 to 8 draft tokens (its LDS holds 2 KiB per token; 8 tokens compile to 166 VGPR, no scratch). An empty batch returns without a launch.
+- `op_tests/test_flydsl_linear_attention.py`: gfx942 cases against a torch reference (L2 norm with the kernel's `1e-6`), an 8-draft-token case, checks that cache rows of no live request stay untouched, probe and rejection cases (host-side tensors, undersized buffers, too many draft tokens, empty batch). `main()`, which CI runs, first runs these cases through pytest and fails on a miss, then prints the gfx942 summary table.
 
 Existing ops and dispatch are not changed.
 
@@ -157,7 +158,7 @@ None.
 
 ### Reviewed revision
 
-a867d31
+20a8f12
 
 ### Behavior and intent
 
@@ -170,7 +171,7 @@ New opt-in ops only; no existing path changes, and no existing module imports th
 ### Validation and unverified scope
 
 On MI308X (gfx942, 80 CU), FlyDSL 0.5.3:
-- `pytest op_tests/test_flydsl_linear_attention.py`: 50 passed, 21 skipped (the gfx950-only cases).
+- `pytest op_tests/test_flydsl_linear_attention.py`: 52 passed, 21 skipped (the gfx950-only cases).
 - `python op_tests/test_flydsl_linear_attention.py`: the summary table shows err 0 for every gfx942 row.
 - Conv states, conv windows and z are bit-identical to the reference; states are within 1e-4. The verify SSM state is checked read-only, and pad rows are checked to be zero against a NaN-filled output.
 - A cross-device call (cuda:0, then cuda:1, in one process) gives bit-identical results.
@@ -192,4 +193,4 @@ These checks run for Qwen3.8 TP1/TP2/TP4 heads, batch 1/8/32 and 1/2/4 tokens. `
 
 ### Changed op tests
 
-`op_tests/test_flydsl_linear_attention.py`: adds `test_flydsl_gdn_fused` (a `@benchmark` case with a torch reference), its pytest parametrization and four probe tests. It also adds a gfx942 summary table in `main()`, placed before the existing gfx950-only early return. Existing cases are unchanged. gfx942 CI runs these only with the `ci:mi300x` label.
+`op_tests/test_flydsl_linear_attention.py`: adds `test_flydsl_gdn_fused` (a `@benchmark` case with a torch reference), its pytest parametrization, an 8-draft-token case and six probe/rejection tests. On gfx942, `main()` runs the `gdn_fused` pytest cases (CI runs the file as a script) and then a summary table. Existing cases are unchanged. gfx942 CI runs these only with the `ci:mi300x` label.

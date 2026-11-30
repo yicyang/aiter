@@ -22,7 +22,8 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
     - a `[slots, conv_dim, 3]` state pool;
     - 16-byte aligned rows;
     - 16-byte aligned slot stride;
-    - less than 2 GiB of `qkvz`;
+    - less than 2 GiB of `qkvz` and of the `v` output (32-bit buffer offsets);
+    - conv state slots that do not overlap (slot stride >= `conv_dim * 3`);
     - all tensors on the same GPU.
   - `qkvz_layout="interleaved"` (Qwen3-Next) has the same shapes but another element order: the probe returns False and the op raises `ValueError`.
 - `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk, sequence); heads vary fastest in the grid.
@@ -30,7 +31,8 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
   - The per-token L2 norm (q/k heads only; v heads skip it) is a 16-lane DPP all-reduce, so there is no LDS.
   - Numerics follow the Triton kernels: products rounded to bf16, fp32 accumulation, SiLU, bf16 rounding.
   - The chunk-0 workgroup of a sequence writes the last 3 raw inputs back to its conv state slot.
-- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a `max_seqlen` case (exact, None and over-estimate give identical results), rejection cases for TP4 rows and the interleaved layout, and a gfx942 summary table in `main()`.
+- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a `max_seqlen` case (exact, None and over-estimate give identical results), rejection cases for TP4 rows, the interleaved layout, a host-side state and overlapping slots. `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it.
+- Inputs must be finite, with every activation x weight product below about 5e33: the bf16 rounding of products (Veltkamp split) overflows above that. A guard would add 22% VALU instructions to this VALU-bound kernel, so this is a documented input condition.
 
 Existing ops and dispatch are not changed.
 
@@ -145,7 +147,7 @@ None.
 
 ### Reviewed revision
 
-af4997a
+2c0ca45
 
 ### Behavior and intent
 
@@ -176,6 +178,6 @@ Each new case fails without this PR because the op does not exist before it. The
 
 `op_tests/test_causal_conv1d_prefill_split_qkv.py`:
 - adds `test_gdn_prefill_front_matches_reference` (20 cases), `test_gdn_prefill_front_pad_slot` (2), `test_gdn_prefill_front_rejects_non_qwen38_heads` (4), `test_gdn_prefill_front_rejects_interleaved_layout`, and a `@benchmark` function `test_gdn_prefill_front_benchmark`;
-- `main()` gets a gfx942-only summary table after the existing one.
+- on gfx942, `main()` runs the `gdn_prefill_front` pytest cases (CI runs the file as a script), then a summary table that asserts each candidate against the reference before timing it.
 
 Existing cases are unchanged. gfx942 CI runs these only with the `ci:mi300x` label.

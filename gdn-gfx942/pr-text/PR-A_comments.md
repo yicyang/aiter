@@ -19,6 +19,8 @@ With autotuning off (the default), `chunk_fwd_kernel_o_opt_vk` runs its first au
   - adds the published tiles to the `opt_vk` autotune list;
   - adds an `early_config_prune` (`_opt_vk_select`). Without autotuning, it picks the rule that matches `(H, Hg, K, V, BT)` exactly; for any other shape it picks the first candidate, which is the current default.
   - `Hg` is added to the autotune key, so two shapes that differ only in `Hg` do not share a cached choice.
+  - With autotuning off, the autotuner's `do_bench` is a no-op (`_opt_vk_skip_bench`). Triton 3.6/3.7 still benchmark a single pruned config at the first launch of each key; this keeps that launch free of timing runs. Triton 3.8 skips it on its own.
+- New `op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py`: the published rules (only the 4 Qwen3.8 shapes on the 80-CU gfx942 tree, none on the 304-CU or plain tree), exact-shape selection (other `Hg`, Qwen3-Next, other `BT` get the first candidate), autotuning mode, the `Hg` key, the no-op benchmark, and, on a device with rules, the tile a real launch caches.
 - With `GATED_DELTA_RULE_TRITON_AUTOTUNE=1`, all candidates are tuned as before.
 - On a device without rules (every arch other than 80-CU gfx942), the autotune list has one config. In that case Triton does not call the prune function, so the behaviour is the current one.
 
@@ -43,7 +45,7 @@ MI308X (gfx942, 80 CU), Qwen3.8 prefill, `K = V = 128`, `BT = 64`, bf16. `triton
 
 ## Testing
 
-- [ ] Unit tests added or updated
+- [x] Unit tests added or updated
 - [x] Performance benchmarks run
 - [ ] Tested on MI250X
 - [x] Tested on MI300X (MI308X, gfx942)
@@ -70,7 +72,7 @@ None.
 
 ### Reviewed revision
 
-b683e2d
+3e9fe1d
 
 ### Behavior and intent
 
@@ -79,7 +81,8 @@ Only the launch tile of `chunk_fwd_kernel_o_opt_vk` changes. It changes only for
 ### Validation and unverified scope
 
 On MI308X:
-- `pytest op_tests/test_gated_delta_rule.py op_tests/triton_tests/gated_delta_net/test_gated_delta_rule_strided_qk.py`: 183 passed, 4 skipped. 2 of the skips need about 12 GiB of free device memory. `test_chunk_opt_vk_indice[...hip]` fails intermittently, on `rocm-main` too, in the HIP `v_new` path.
+- `pytest op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py`: 8 passed.
+- `pytest op_tests/test_gated_delta_rule.py op_tests/triton_tests/gated_delta_net/` (the GDN tests of the other kernels included): 293 passed, 181 skipped, 0 failed. `test_chunk_opt_vk_indice[...hip]` fails intermittently, on `rocm-main` too, in the HIP `v_new` path.
 - The tile picked per shape was printed from the autotuner cache on the device (80 CU) and with `CU_NUM=304`; see the table above.
 - With `GATED_DELTA_RULE_TRITON_AUTOTUNE=1`, the kernel tunes 37 candidates (36 + the published tile) and runs.
 
@@ -95,4 +98,4 @@ The only consumer is the `opt_vk` autotune list in `chunk_fwd_o_opt_vk`.
 
 ### Changed op tests
 
-None.
+`op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py` (new) covers the selection this PR adds, which no existing test checks: the existing GDN tests check results, and the tile does not change them (bit-identical). Without this PR the file fails: `_opt_vk_shape_tiles`, `_opt_vk_select` and `_opt_vk_skip_bench` do not exist and `Hg` is not in the key. Only the last case launches a kernel (3 shapes, 256 tokens); it skips on devices without published tiles.
