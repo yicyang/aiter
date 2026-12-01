@@ -70,7 +70,7 @@ None.
 
 ### Reviewed revision
 
-5ff916d
+e10e12c
 
 ### Behavior and intent
 
@@ -79,7 +79,7 @@ Only the launch tile of `chunk_fwd_kernel_o_opt_vk` changes. It changes only for
 ### Validation and unverified scope
 
 On MI308X:
-- `pytest op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py`: 12 passed.
+- `pytest op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py`: 13 passed.
 - `test_chunk_opt_vk_indice[...hip]` fails intermittently, on `rocm-main` too, in the HIP `v_new` path.
 - `pytest op_tests/test_gated_delta_rule.py op_tests/triton_tests/gated_delta_net/ op_tests/triton_tests/kimi_delta_attn/` (KDA uses `get_tuned_kernel_config`): 430 passed, 186 skipped, 0 failed.
 - With `GATED_DELTA_RULE_TRITON_AUTOTUNE=1`, the kernel tunes 37 candidates (36 + the published tile); the fixed-tile launch is not used.
