@@ -31,7 +31,7 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
   - The per-token L2 norm (q/k heads only; v heads skip it) is a 16-lane DPP all-reduce, so there is no LDS.
   - Numerics follow the HIP split conv it replaces: fp32 multiply-add over the 4 taps (products are not rounded to bf16), SiLU, then one round-to-nearest-even to bf16 (the HIP kernel truncates).
   - The chunk-0 workgroup of a sequence writes the last 3 raw inputs back to its conv state slot.
-- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a `max_seqlen` case (exact, None and over-estimate give identical results), rejection cases for TP4 rows, the interleaved layout, a host-side state, overlapping slots and `has_initial_state` of another rank or dtype (it must be 1-D bool/int32/int64). `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it.
+- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a `max_seqlen` case (exact, None and over-estimate give identical results), rejection cases for TP4 rows, the interleaved layout, a host-side state, overlapping slots and `has_initial_state` of another rank or dtype (it must be 1-D bool/int32/int64). `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it, and passes the HIP path a prefill metadata built once outside the timed calls (as the existing benchmark in this file does).
 
 Existing ops and dispatch are not changed.
 
@@ -147,7 +147,7 @@ None.
 
 ### Reviewed revision
 
-00f99c9
+8f8f95b
 
 ### Behavior and intent
 
