@@ -20,7 +20,7 @@ With autotuning off (the default), `chunk_fwd_kernel_o_opt_vk` runs its first au
   - Every other shape, every shape on a device without rules, and every shape with `GATED_DELTA_RULE_TRITON_AUTOTUNE=1` launch the autotuned kernel. Without autotuning its candidate list is unchanged (one config); with `GATED_DELTA_RULE_TRITON_AUTOTUNE=1` the published tiles are added to the 36 candidates.
 - `configs/AGENTS.md`: documents the exact-shape rules of this entry.
 - `tuned_config_utils.py`: `triton_config_from_entry()` turns a published entry into a `triton.Config`; `get_tuned_kernel_config()` and the rule loader both use it.
-- New `op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py`: the published rules (only the 4 Qwen3.8 shapes on the 80-CU gfx942 tree, none on the 304-CU or plain tree) and the exact-shape match (other `Hg`, Qwen3-Next, other `BT` and autotuning get no tile). On a device with rules it calls the public `chunk_gated_delta_rule_opt_vk` and records the launcher used: the 4 Qwen3.8 head pairs launch the tile, with output and final state bit-identical to the autotuned kernel's; Qwen3-Next and an other-`Hg` shape launch the autotuned kernel; no autotuning log is printed (CI fails on it).
+- New `op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py`: the published rules (only the 4 Qwen3.8 shapes on the 80-CU gfx942 tree, none on the 304-CU or plain tree) and the exact-shape match (other `Hg`, Qwen3-Next, other `BT` and autotuning get no tile). On a device with rules it calls the public `chunk_gated_delta_rule_opt_vk` and records the launcher used: the 4 Qwen3.8 head pairs launch the tile, with output and final state bit-identical to the autotuned kernel's; Qwen3-Next and an other-`Hg` shape launch the autotuned kernel; no autotuning log is printed with an empty tuning cache (CI fails on that log).
 
 ## Performance
 
@@ -70,7 +70,7 @@ None.
 
 ### Reviewed revision
 
-df3a1a1
+5b7cdd5
 
 ### Behavior and intent
 
