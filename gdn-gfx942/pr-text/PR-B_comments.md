@@ -18,6 +18,7 @@ On gfx942 with an fp32 state, the Qwen3.5/3.8 linear-attention decode needs two 
     - the flat `[q|k|v|z]` layout;
     - bf16 activations, width-4 conv, fp32 `A_log`, fp32 `[slots, HV, 128, 128]` state;
     - as many `ba` rows as `qkvz` rows, and a conv state pool with at least `conv_dim` channels;
+    - base addresses aligned to each load width (`ba`, bf16 `dt_bias` and `A_log`: 4 bytes, read as aligned dwords; conv weights: 8 bytes; SSM state: 16 bytes);
     - every tensor on the same GPU.
   - The two ops re-run this probe and raise `ValueError` on a miss, so the kernels never run off gfx942 or off these shapes, even if a caller skips the probe.
   - `qkvz_layout` (default `"flat"`, same name as in the gfx950 `fused_gdn_decode_qkvz`): `"interleaved"` (Qwen3-Next) has the same shapes but another element order, so the probe returns False and the ops raise.
@@ -158,7 +159,7 @@ None.
 
 ### Reviewed revision
 
-5b36f33
+ab580b6
 
 ### Behavior and intent
 

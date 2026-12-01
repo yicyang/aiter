@@ -2,7 +2,7 @@
 
 - Open PR: https://github.com/ROCm/aiter/pull/8792 (draft; pushing the branch updates it)
 - Compare: https://github.com/ROCm/aiter/compare/main...yicyang:aiter:gdn-fused-decode-gfx942
-- Head branch: `yicyang:gdn-fused-decode-gfx942` @ `5b36f33` (1 commit, signed off)
+- Head branch: `yicyang:gdn-fused-decode-gfx942` @ `ab580b6` (1 commit, signed off)
 - Base: `ROCm/aiter:main` @ `1312ebbad`
 - Title: `[FlyDSL] [gfx942] Fused GDN decode and MTP verify with an fp32 SSM state`
 - Labels: `ci:mi300x` (required: without it, PR CI runs only gfx950 and skips every new case)

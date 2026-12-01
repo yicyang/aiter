@@ -147,7 +147,7 @@ None.
 
 ### Reviewed revision
 
-8f8f95b
+c457a1c
 
 ### Behavior and intent
 
@@ -157,7 +157,7 @@ New opt-in op only; no existing path changes, and no existing module imports the
 
 On MI308X (gfx942, 80 CU), FlyDSL 0.5.3:
 - `pytest op_tests/test_causal_conv1d_prefill_split_qkv.py`: 87 passed (58 existing, 29 new).
-- New cases cover 5 sequence layouts, including sequences shorter than the conv width, with and without initial state, for TP2 and TP1 heads. The conv state is asserted bit-identical (`torch.equal`) to `torch_reference`; q/k/v are within 5e-2 of it. A case with taps whose bf16-rounded products cancel checks that the products are summed in fp32 (it fails on a kernel that rounds them).
+- New cases cover 5 sequence layouts, including sequences shorter than the conv width, with and without initial state, for TP2 and TP1 heads. The conv state is asserted bit-identical (`torch.equal`) to `torch_reference`; q/k/v are checked with `checkAllclose` (rtol 1e-2, atol 2e-2, no mismatching element). A case with taps whose bf16-rounded products cancel checks that the products are summed in fp32 (it fails on a kernel that rounds them).
 - `python op_tests/test_causal_conv1d_prefill_split_qkv.py`: the gfx942 summary table shows err 0 for both candidates.
 
 Unverified:
