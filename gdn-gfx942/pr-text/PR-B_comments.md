@@ -26,7 +26,7 @@ On gfx942 with an fp32 state, the Qwen3.5/3.8 linear-attention decode needs two 
   - The 64 KB state slice is loaded with all 16 `dwordx4` loads issued before the first wait, with the `nt` cache policy.
   - Verify writes each step's state and conv window to the intermediate caches. Pad rows (`index < 0`) write a zero output and no cache.
 - The ops also check that every output, index and intermediate-cache tensor is on the input's GPU, that the intermediate conv window has at least `conv_dim` channels, that in_proj rows stay within 32-bit buffer offsets up to the end of the last row (the outputs are smaller), that a request's T steps of intermediate state and conv window stay within 32-bit offsets of its row, that the pools and intermediate caches are not empty when there are requests, that the conv state and window have a unit-stride axis, and that verify gets 1 to 8 draft tokens (its LDS holds 2 KiB per token; 8 tokens compile to 166 VGPR, no scratch). An empty batch returns without a launch.
-- `op_tests/test_flydsl_linear_attention.py`: gfx942 cases against a torch reference (L2 norm with the kernel's `1e-6`), an 8-draft-token case, zero elements outside tolerance for outputs and states (no mismatch ratio), bit-exact assertions for copied values, pad rows, the read-only state and cache rows of no live request (not only the mismatch ratio), probe and rejection cases (host-side tensors, undersized or empty buffers, rank-0 projections, no unit-stride axis, rows past 2 GiB, too many draft tokens, empty batch). `main()`, which CI runs, first runs these cases through pytest and fails on a miss, then prints the gfx942 summary table.
+- `op_tests/test_flydsl_linear_attention.py`: gfx942 cases against a torch reference (L2 norm with the kernel's `1e-6`), an 8-draft-token case, outputs and states with fewer out-of-tolerance elements than half of one (request, head) slice (so one wrong slice fails; `main()` defaults include batch 128), bit-exact assertions for copied values, pad rows, the read-only state and cache rows of no live request (not only the mismatch ratio), probe and rejection cases (host-side tensors, undersized or empty buffers, rank-0 projections, no unit-stride axis, rows past 2 GiB, too many draft tokens, empty batch). `main()`, which CI runs, first runs these cases through pytest and fails on a miss, then prints the gfx942 summary table.
 
 Existing ops and dispatch are not changed.
 
@@ -158,7 +158,7 @@ None.
 
 ### Reviewed revision
 
-179f017
+1788788
 
 ### Behavior and intent
 

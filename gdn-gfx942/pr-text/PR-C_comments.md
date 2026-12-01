@@ -1,6 +1,6 @@
 ## Summary
 
-Adds a FlyDSL GDN prefill front end for gfx942. One kernel reads the Qwen3.5/3.8 in_proj rows and returns conv'd, split and L2-normalised q/k/v. It replaces a causal-conv split launch and two l2norm launches and is 27-33% faster than that path at Qwen3.8 TP1/TP2. Nothing dispatches to it by default. Callers opt in through `gdn_prefill_front_supported()`, which accepts only gfx942 and the Qwen3.8 TP1/TP2 head counts, shapes and layout; every other model and TP size keeps its current path.
+Adds a FlyDSL GDN prefill front end for gfx942. One kernel reads the Qwen3.5/3.8 in_proj rows and returns conv'd, split and L2-normalised q/k/v. It replaces a causal-conv split launch and two l2norm launches and is 37-41% faster than that path at Qwen3.8 TP1/TP2. Nothing dispatches to it by default. Callers opt in through `gdn_prefill_front_supported()`, which accepts only gfx942 and the Qwen3.8 TP1/TP2 head counts, shapes and layout; every other model and TP size keeps its current path.
 
 ![Prefill front: conv split + two l2norm launches fused into one](https://raw.githubusercontent.com/yicyang/aiter/a463d2298c85c059de796939066c90f4c94ed77d/gdn-gfx942/pr-c-gdn-prefill-front-fusion.png)
 
@@ -29,35 +29,35 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
 - `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk, sequence); heads vary fastest in the grid.
   - Each thread loads 16-byte vectors of 8 channels for 8 tokens plus the 3-token causal halo.
   - The per-token L2 norm (q/k heads only; v heads skip it) is a 16-lane DPP all-reduce, so there is no LDS.
-  - Numerics follow the Triton kernels: products rounded to bf16, fp32 accumulation, SiLU, bf16 rounding.
+  - Numerics follow the HIP split conv it replaces: fp32 multiply-add over the 4 taps (products are not rounded to bf16), SiLU, then one round-to-nearest-even to bf16 (the HIP kernel truncates).
   - The chunk-0 workgroup of a sequence writes the last 3 raw inputs back to its conv state slot.
 - `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a `max_seqlen` case (exact, None and over-estimate give identical results), rejection cases for TP4 rows, the interleaved layout, a host-side state, overlapping slots and `has_initial_state` of another rank or dtype (it must be 1-D bool/int32/int64). `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it.
-- Inputs must be finite, with every activation x weight product below about 5e33: the bf16 rounding of products (Veltkamp split) overflows above that. A guard would add 22% VALU instructions to this VALU-bound kernel, so this is a documented input condition.
 
 Existing ops and dispatch are not changed.
 
 ## Performance
 
-MI308X (gfx942, 80 CU), FlyDSL 0.5.3, Qwen3.8 shapes (TP2 `H/HV = 8/24`, TP1 `16/48`), every other sequence continues from a conv state. Median kernel time over 20 calls (torch profiler), same process for both paths, 2 runs on an idle GPU (after one warm-up shape). Each cell is the mean of the 2 runs, except TP2 8 x 1000 After, which shows both runs. A 512 MB write evicts L2 and MALL before each call.
+MI308X (gfx942, 80 CU), FlyDSL 0.5.3, Qwen3.8 shapes (TP2 `H/HV = 8/24`, TP1 `16/48`), every other sequence continues from a conv state. Median kernel time over 20 calls (torch profiler), same process for both paths, 2 runs on an idle GPU (after one warm-up shape). Each cell is the mean of the 2 runs (they agree within 1.2%). A 512 MB write evicts L2 and MALL before each call.
 
 Before = HIP `causal_conv1d_split_qkv_hip_fn` on the channel-last view (the backend validated on that layout) + `l2norm_fwd` on q and on k, timed right after the conv.
 
 | Hardware | Workload/configuration | Before | After | Change |
 |----------|------------------------|--------|-------|--------|
-| MI308X | TP2, 1 x 12000 tokens | 323.6 us (conv 282.3 + l2norm 41.2) | 227.0 us | -30% |
-| MI308X | TP2, 12000 + 4384 tokens | 440.1 us (389.2 + 50.9) | 308.5 us | -30% |
-| MI308X | TP2, 8 x 1000 tokens | 237.2 us (212.4 + 24.8) | 159.6 us (run 1); 248.3 us (run 2, slow placement) | -33%; +5% |
-| MI308X | TP1, 1 x 12000 tokens | 613.5 us (542.7 + 70.8) | 440.5 us | -28% |
-| MI308X | TP1, 12000 + 4384 tokens | 813.7 us (720.2 + 93.6) | 597.8 us | -27% |
-| MI308X | TP1, 8 x 1000 tokens | 431.6 us (381.3 + 50.4) | 304.0 us | -30% |
+| MI308X | TP2, 1 x 12000 tokens | 318.4 us (conv 278.0 + l2norm 40.3) | 194.9 us | -39% |
+| MI308X | TP2, 12000 + 4384 tokens | 441.7 us (391.5 + 50.3) | 263.3 us | -40% |
+| MI308X | TP2, 8 x 1000 tokens | 235.2 us (210.1 + 25.1) | 138.6 us | -41% |
+| MI308X | TP1, 1 x 12000 tokens | 598.6 us (527.9 + 70.7) | 374.7 us | -37% |
+| MI308X | TP1, 12000 + 4384 tokens | 810.5 us (717.0 + 93.5) | 507.4 us | -37% |
+| MI308X | TP1, 8 x 1000 tokens | 411.3 us (361.5 + 49.8) | 258.1 us | -37% |
 
 - V heads (24 of the 40 workgroups per chunk at TP2) skip the L2 norm through a uniform branch. An ATT trace showed the kernel is VALU-bound (76% of the latency). Compared with computing the norm and multiplying by 1, this branch is 10-12% faster and bit-identical.
-- Placement:
+- Error against an fp32 reference (fp32 conv and L2 norm, no rounding), TP2 1 x 2048: mean / max abs error of q is 1.07e-4 / 3.53e-3 here vs 1.09e-4 / 3.68e-3 for the HIP path, and of v 5.4e-4 / 2.3e-2 vs 1.1e-3 / 4.0e-2. TP1 and multi-sequence batches give the same ratios.
+- Placement (measured on the previous revision, which rounded each product to bf16 and was 14% slower):
   - `qkvz` at 16 base addresses with q/k/v allocated by the op: TP2 8 x 1000 runs at 156.6-160.5 us at 15 of 16 bases, vs 207-216 us for the HIP conv alone. The 16th base was the first call of the process.
   - Single sequences (TP2 1 x 12000, 4 bases x 8 fixed q/k/v offsets): the change before vs after the v-head skip is 254 us vs 226-229 us, stable at every pair.
   - Multi-sequence batches with q/k/v at fixed offsets from `qkvz`: about half of the TP2 8 x 1000 pairs ran at ~248 us. The HIP path + l2norm vs that is 237 us vs 248 us, +5%.
   - Qwen3.8 TP4 (8 KiB rows) shows the same two levels more often, so the probe leaves it out.
-- Against the Triton split conv (`causal_conv1d_split_qkv_triton_fn`) + l2norm on the same view, the change is -46% to -59%.
+- Against the Triton split conv (`causal_conv1d_split_qkv_triton_fn`) + l2norm on the same view, the previous revision was 46% to 59% faster.
 - The `main()` table times with a warm cache and rotated arguments, so its numbers differ from the table above.
 
 Resources (final ISA): 156 VGPR, 0 scratch.
@@ -147,7 +147,7 @@ None.
 
 ### Reviewed revision
 
-844747e
+00f99c9
 
 ### Behavior and intent
 
@@ -156,8 +156,8 @@ New opt-in op only; no existing path changes, and no existing module imports the
 ### Validation and unverified scope
 
 On MI308X (gfx942, 80 CU), FlyDSL 0.5.3:
-- `pytest op_tests/test_causal_conv1d_prefill_split_qkv.py`: 86 passed (58 existing, 28 new).
-- New cases cover 5 sequence layouts, including sequences shorter than the conv width, with and without initial state, for TP2 and TP1 heads. The conv state is asserted bit-identical (`torch.equal`) to `torch_reference`; q/k/v are within 5e-2 of it.
+- `pytest op_tests/test_causal_conv1d_prefill_split_qkv.py`: 87 passed (58 existing, 29 new).
+- New cases cover 5 sequence layouts, including sequences shorter than the conv width, with and without initial state, for TP2 and TP1 heads. The conv state is asserted bit-identical (`torch.equal`) to `torch_reference`; q/k/v are within 5e-2 of it. A case with taps whose bf16-rounded products cancel checks that the products are summed in fp32 (it fails on a kernel that rounds them).
 - `python op_tests/test_causal_conv1d_prefill_split_qkv.py`: the gfx942 summary table shows err 0 for both candidates.
 
 Unverified:
@@ -177,7 +177,7 @@ Each new case fails without this PR because the op does not exist before it. The
 ### Changed op tests
 
 `op_tests/test_causal_conv1d_prefill_split_qkv.py`:
-- adds `test_gdn_prefill_front_matches_reference` (20 cases), `test_gdn_prefill_front_pad_slot` (2), `test_gdn_prefill_front_rejects_non_qwen38_heads` (4), `test_gdn_prefill_front_rejects_interleaved_layout`, and a `@benchmark` function `test_gdn_prefill_front_benchmark`;
+- adds `test_gdn_prefill_front_matches_reference` (20 cases), `test_gdn_prefill_front_pad_slot` (2), `test_gdn_prefill_front_rejects_non_qwen38_heads` (4), `test_gdn_prefill_front_rejects_interleaved_layout`, `test_gdn_prefill_front_max_seqlen_and_placement`, `test_gdn_prefill_front_accumulates_products_in_fp32`, and a `@benchmark` function `test_gdn_prefill_front_benchmark`;
 - on gfx942, `main()` runs the `gdn_prefill_front` pytest cases (CI runs the file as a script), then a summary table that asserts each candidate against the reference before timing it.
 
 Existing cases are unchanged. gfx942 CI runs these only with the `ci:mi300x` label.
