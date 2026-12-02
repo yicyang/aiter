@@ -25,6 +25,8 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
     - less than 2 GiB of `qkvz` (to the end of its last row) and of the `v` output (32-bit buffer offsets);
     - conv state slots that do not overlap (slot stride >= `conv_dim * 3`);
     - all tensors on the same GPU.
+  - `has_initial_state` may be bool, uint8, int32 or int64. Bool/uint8 (what SGLang passes) is read as bytes by the kernel, so there is no conversion launch; int64 is converted to int32.
+  - At most 65535 sequences and 65535 chunks of 128 tokens (the grid y/z limit); more raise `ValueError`.
   - `qkvz_layout="interleaved"` (Qwen3-Next) has the same shapes but another element order: the probe returns False and the op raises `ValueError`.
 - `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk, sequence); heads vary fastest in the grid.
   - Each thread loads 16-byte vectors of 8 channels for 8 tokens plus the 3-token causal halo.
@@ -147,7 +149,7 @@ None.
 
 ### Reviewed revision
 
-c457a1c
+2cdd1e3
 
 ### Behavior and intent
 
@@ -156,7 +158,7 @@ New opt-in op only; no existing path changes, and no existing module imports the
 ### Validation and unverified scope
 
 On MI308X (gfx942, 80 CU), FlyDSL 0.5.3:
-- `pytest op_tests/test_causal_conv1d_prefill_split_qkv.py`: 87 passed (58 existing, 29 new).
+- `pytest op_tests/test_causal_conv1d_prefill_split_qkv.py`: 88 passed (58 existing, 30 new).
 - New cases cover 5 sequence layouts, including sequences shorter than the conv width, with and without initial state, for TP2 and TP1 heads. The conv state is asserted bit-identical (`torch.equal`) to `torch_reference`; q/k/v are checked with `checkAllclose` (rtol 1e-2, atol 2e-2, no mismatching element). A case with taps whose bf16-rounded products cancel checks that the products are summed in fp32 (it fails on a kernel that rounds them).
 - `python op_tests/test_causal_conv1d_prefill_split_qkv.py`: the gfx942 summary table shows err 0 for both candidates.
 

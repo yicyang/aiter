@@ -159,7 +159,7 @@ None.
 
 ### Reviewed revision
 
-718b018
+5c5f24f
 
 ### Behavior and intent
 
@@ -181,7 +181,7 @@ On MI308X (gfx942, 80 CU), FlyDSL 0.5.3:
 Unverified:
 - 304-CU gfx942 (MI300X, MI325X): correctness is arch-generic, but performance is not measured there.
 - Tree MTP (topk > 1) is not supported; the wrapper takes chain verify only.
-- The arrival counter is one buffer per device, so launches on two streams of one device must not overlap. When a larger batch needs a bigger counter, the old buffer is kept alive for CUDA graphs captured with it.
+- The arrival counter is one buffer per device, so launches on two streams of one device must not overlap. When a larger batch needs a bigger counter, it grows to the next power of two (at least 2x) and the old buffer is kept alive for CUDA graphs captured with it; the kept buffers add up to less than the newest one.
 
 ### PR-specific question
 
