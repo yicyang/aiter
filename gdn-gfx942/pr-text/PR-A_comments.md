@@ -19,7 +19,6 @@ With autotuning off (the default), `chunk_fwd_kernel_o_opt_vk` runs its first au
   - `chunk_fwd_o_opt_vk` launches the rule tile when `(H, Hg, K, V, BT)` matches a rule exactly and autotuning is off. It uses the same `@triton.jit` kernel under the same `@triton.heuristics`, without the autotuner, so there is no tuning bookkeeping and no autotuning log on any Triton version.
   - Every other shape, every shape on a device without rules, and every shape with `GATED_DELTA_RULE_TRITON_AUTOTUNE=1` launch the autotuned kernel. Without autotuning its candidate list is unchanged (one config); with `GATED_DELTA_RULE_TRITON_AUTOTUNE=1` the published tiles are added to the 36 candidates. `Hg` joins the autotune key, so a tuned choice is per `(H, Hg)` like the rules.
 - `configs/AGENTS.md`: documents the exact-shape rules of this entry.
-- `tuned_config_utils.py`: `triton_config_from_entry()` turns a published entry into a `triton.Config`; `get_tuned_kernel_config()` and the rule loader both use it.
 - New `op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py`: the published rules (only the 4 Qwen3.8 shapes on the 80-CU gfx942 tree, none on the 304-CU or plain tree) and the exact-shape match (other `Hg`, Qwen3-Next, other `BT` and autotuning get no tile). On a device with rules it calls the public `chunk_gated_delta_rule_opt_vk` and records the launcher used: the 4 Qwen3.8 head pairs launch the tile, with output and final state bit-identical to the autotuned kernel's; Qwen3-Next and an other-`Hg` shape launch the autotuned kernel; no autotuning log is printed with an empty tuning cache (CI fails on that log).
 
 ## Performance
@@ -70,7 +69,7 @@ None.
 
 ### Reviewed revision
 
-e10e12c
+51547b7
 
 ### Behavior and intent
 
@@ -81,7 +80,7 @@ Only the launch tile of `chunk_fwd_kernel_o_opt_vk` changes. It changes only for
 On MI308X:
 - `pytest op_tests/triton_tests/gated_delta_net/test_chunk_o_opt_vk_tiles.py`: 13 passed.
 - `test_chunk_opt_vk_indice[...hip]` fails intermittently, on `rocm-main` too, in the HIP `v_new` path.
-- `pytest op_tests/test_gated_delta_rule.py op_tests/triton_tests/gated_delta_net/ op_tests/triton_tests/kimi_delta_attn/` (KDA uses `get_tuned_kernel_config`): 430 passed, 186 skipped, 0 failed.
+- `pytest op_tests/test_gated_delta_rule.py op_tests/triton_tests/kimi_delta_attn/` and the GDN tests that CI selects for this change (`test_causal_conv1d_prefill.py`, `test_fused_rearrange_sigmoid_gdr.py`, `test_gated_delta_rule_strided_qk.py`, `test_chunk_o_opt_vk_tiles.py`): 388 passed, 21 skipped, 0 failed.
 - With `GATED_DELTA_RULE_TRITON_AUTOTUNE=1`, the kernel tunes 37 candidates (36 + the published tile); the fixed-tile launch is not used.
 - Timed again through the new launch path (TP2 / TP4, 12000 tokens): 723 -> 340 us and 362 -> 179 us, as in the table.
 
