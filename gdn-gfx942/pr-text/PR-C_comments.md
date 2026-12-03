@@ -1,6 +1,6 @@
 ## Summary
 
-Adds a FlyDSL GDN prefill front end for gfx942. One kernel reads the Qwen3.5/3.8 in_proj rows and returns conv'd, split and L2-normalised q/k/v. It replaces a causal-conv split launch and two l2norm launches and is 37-41% faster than that path at Qwen3.8 TP1/TP2. Nothing dispatches to it by default. Callers opt in through `gdn_prefill_front_supported()`, which accepts only gfx942 and the Qwen3.8 TP1/TP2 head counts, shapes and layout; every other model and TP size keeps its current path.
+Adds a FlyDSL GDN prefill front end for gfx942. One kernel reads the Qwen3.5/3.8 in_proj rows and returns conv'd, split and L2-normalised q/k/v. It replaces a causal-conv split launch and two l2norm launches and is 36-40% faster than that path at Qwen3.8 TP1/TP2 (28-40% on ragged batches; about 7% slower only for batches of hundreds of 1-token sequences). Nothing dispatches to it by default. Callers opt in through `gdn_prefill_front_supported()`, which accepts only gfx942 and the Qwen3.8 TP1/TP2 head counts, shapes and layout; every other model and TP size keeps its current path.
 
 ![Prefill front: conv split + two l2norm launches fused into one](https://raw.githubusercontent.com/yicyang/aiter/a463d2298c85c059de796939066c90f4c94ed77d/gdn-gfx942/pr-c-gdn-prefill-front-fusion.png)
 
@@ -13,7 +13,7 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
 ## Changes
 
 - `aiter/ops/flydsl/gdn_prefill.py` (new)
-  - `flydsl_gdn_prefill_front(qkvz, conv_weight, conv_state, cache_indices, has_initial_state, query_start_loc, num_k_heads, num_v_heads, max_seqlen=None)` returns q, k `[1, T, H, 128]` (L2-normalised) and v `[1, T, HV, 128]`, and updates the conv state in place. Pass q/k to the chunked delta rule with `use_qk_l2norm_in_kernel=False`. `max_seqlen` sizes the grid; if None it is read from `query_start_loc` (one device-to-host copy), and a value above `T` is clamped to `T`.
+  - `flydsl_gdn_prefill_front(qkvz, conv_weight, conv_state, cache_indices, has_initial_state, query_start_loc, num_k_heads, num_v_heads, metadata=None)` returns q, k `[1, T, H, 128]` (L2-normalised) and v `[1, T, HV, 128]`, and updates the conv state in place. Pass q/k to the chunked delta rule with `use_qk_l2norm_in_kernel=False`. `metadata` is the batch's `build_causal_conv_prefill_metadata` (the same object the HIP split conv takes), with `CHUNK_TOKENS` (128) in its `block_sizes`; without it the op builds one (a device-to-host copy of the sequence lengths).
   - `gdn_prefill_front_supported()` is True only on gfx942 (`get_gfx_runtime()`) with:
     - the Qwen3.8 per-rank head counts `(num_k_heads, num_v_heads)` of `(16, 48)` or `(8, 24)` (TP1/TP2);
     - the flat `[q|k|v|z]` layout;
@@ -26,14 +26,14 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
     - conv state slots that do not overlap (slot stride >= `conv_dim * 3`);
     - all tensors on the same GPU.
   - `has_initial_state` may be bool, uint8, int32 or int64. Bool/uint8 (what SGLang passes) is read as bytes by the kernel, so there is no conversion launch; int64 is converted to int32.
-  - At most 65535 sequences and 65535 chunks of 128 tokens (the grid y/z limit); more raise `ValueError`.
+  - At most 65535 chunks of 128 tokens in the batch (the grid y limit); more raise `ValueError`.
   - `qkvz_layout="interleaved"` (Qwen3-Next) has the same shapes but another element order: the probe returns False and the op raises `ValueError`.
-- `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk, sequence); heads vary fastest in the grid.
+- `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk); the chunks of all sequences are flattened (`sequence_ids` / `chunk_ids` of the metadata), so a ragged batch launches no empty workgroups. Heads vary fastest in the grid. A token group past the end of its sequence skips the conv.
   - Each thread loads 16-byte vectors of 8 channels for 8 tokens plus the 3-token causal halo.
   - The per-token L2 norm (q/k heads only; v heads skip it) is a 16-lane DPP all-reduce, so there is no LDS.
   - Numerics follow the HIP split conv it replaces: fp32 multiply-add over the 4 taps (products are not rounded to bf16), SiLU, then one round-to-nearest-even to bf16 (the HIP kernel truncates).
   - The chunk-0 workgroup of a sequence writes the last 3 raw inputs back to its conv state slot.
-- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a `max_seqlen` case (exact, None and over-estimate give identical results), rejection cases for TP4 rows, the interleaved layout, a host-side state, overlapping slots and `has_initial_state` of another rank or dtype (it must be 1-D bool/int32/int64). `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it, and passes the HIP path a prefill metadata built once outside the timed calls (as the existing benchmark in this file does).
+- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a ragged batch (one long and 32 short sequences) against the reference with and without prebuilt metadata, rejection cases for TP4 rows, the interleaved layout, a host-side state, overlapping slots and `has_initial_state` of another rank or dtype (it must be 1-D bool/int32/int64). `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it, and passes the HIP path a prefill metadata built once outside the timed calls (as the existing benchmark in this file does).
 
 Existing ops and dispatch are not changed.
 
@@ -41,17 +41,20 @@ Existing ops and dispatch are not changed.
 
 MI308X (gfx942, 80 CU), FlyDSL 0.5.3, Qwen3.8 shapes (TP2 `H/HV = 8/24`, TP1 `16/48`), every other sequence continues from a conv state. Median kernel time over 20 calls (torch profiler), same process for both paths, 2 runs on an idle GPU (after one warm-up shape). Each cell is the mean of the 2 runs (they agree within 1.2%). A 512 MB write evicts L2 and MALL before each call.
 
-Before = HIP `causal_conv1d_split_qkv_hip_fn` on the channel-last view (the backend validated on that layout) + `l2norm_fwd` on q and on k, timed right after the conv.
+Before = HIP `causal_conv1d_split_qkv_hip_fn` on the channel-last view (the backend validated on that layout) + `l2norm_fwd` on q and on k. Both paths get the same prefill metadata, built once outside the timed calls, and a bool `has_initial_state`.
 
 | Hardware | Workload/configuration | Before | After | Change |
 |----------|------------------------|--------|-------|--------|
-| MI308X | TP2, 1 x 12000 tokens | 318.4 us (conv 278.0 + l2norm 40.3) | 194.9 us | -39% |
-| MI308X | TP2, 12000 + 4384 tokens | 441.7 us (391.5 + 50.3) | 263.3 us | -40% |
-| MI308X | TP2, 8 x 1000 tokens | 235.2 us (210.1 + 25.1) | 138.6 us | -41% |
-| MI308X | TP1, 1 x 12000 tokens | 598.6 us (527.9 + 70.7) | 374.7 us | -37% |
-| MI308X | TP1, 12000 + 4384 tokens | 810.5 us (717.0 + 93.5) | 507.4 us | -37% |
-| MI308X | TP1, 8 x 1000 tokens | 411.3 us (361.5 + 49.8) | 258.1 us | -37% |
+| MI308X | TP2, 1 x 12000 tokens | 323.1 us | 195.3 us | -40% |
+| MI308X | TP2, 12000 + 4384 tokens | 439.5 us | 263.3 us | -40% |
+| MI308X | TP2, 8 x 1000 tokens | 223.1 us | 137.6 us | -38% |
+| MI308X | TP2, 8192 + 63 x 128 tokens (ragged) | 437.1 us | 264.4 us | -40% |
+| MI308X | TP2, 12000 + 64 x 1 tokens (ragged) | 337.9 us | 242.6 us | -28% |
+| MI308X | TP2, 12000 + 300 x 1 tokens (ragged) | 383.3 us | 409.0 us | +7% |
+| MI308X | TP1, 1 x 12000 tokens | 599.5 us | 375.9 us | -37% |
+| MI308X | TP1, 8192 + 63 x 128 tokens (ragged) | 787.4 us | 507.7 us | -36% |
 
+- Ragged batches: the grid has one row per real 128-token chunk. Before this revision it was (heads, longest sequence's chunks, sequences): 12000 + 64 x 1 tokens took 708 us and 8192 + 63 x 128 took 544 us. A batch dominated by hundreds of 1-token sequences is still about 7% slower than the HIP path: each such sequence costs a whole workgroup per head.
 - V heads (24 of the 40 workgroups per chunk at TP2) skip the L2 norm through a uniform branch. An ATT trace showed the kernel is VALU-bound (76% of the latency). Compared with computing the norm and multiplying by 1, this branch is 10-12% faster and bit-identical.
 - Error against an fp32 reference (fp32 conv and L2 norm, no rounding), TP2 1 x 2048: mean / max abs error of q is 1.07e-4 / 3.53e-3 here vs 1.09e-4 / 3.68e-3 for the HIP path, and of v 5.4e-4 / 2.3e-2 vs 1.1e-3 / 4.0e-2. TP1 and multi-sequence batches give the same ratios.
 - Placement (measured on the previous revision, which rounded each product to bf16 and was 14% slower):
@@ -149,7 +152,7 @@ None.
 
 ### Reviewed revision
 
-2cdd1e3
+6c5b8f3
 
 ### Behavior and intent
 
@@ -165,7 +168,8 @@ On MI308X (gfx942, 80 CU), FlyDSL 0.5.3:
 Unverified:
 - TP4 (8 KiB rows) and every head count other than Qwen3.8 TP1/TP2 are excluded by the probe. Why the time can double for some `qkvz` / q/k/v placements (TP4; TP2 multi-sequence batches with fixed output offsets) is not known: no counter difference showed up under rocprofv3, which serialises the kernel. ATT of a fast and a slow placement in one process is the next step.
 - 304-CU gfx942 (MI300X, MI325X): correctness is arch-generic, but neither tests nor timings ran there.
-- A `max_seqlen` passed by the caller is trusted (no device-to-host copy); a value below the longest sequence leaves its tail unwritten. Pass None to have it computed.
+- Without `metadata` the op copies the sequence lengths to the host once per call; callers pass the batch's metadata (with block size 128) to avoid it.
+- Batches of hundreds of 1-token sequences are about 7% slower than the HIP path (see Performance).
 
 ### PR-specific question
 
@@ -179,7 +183,7 @@ Each new case fails without this PR because the op does not exist before it. The
 ### Changed op tests
 
 `op_tests/test_causal_conv1d_prefill_split_qkv.py`:
-- adds `test_gdn_prefill_front_matches_reference` (20 cases), `test_gdn_prefill_front_pad_slot` (2), `test_gdn_prefill_front_rejects_non_qwen38_heads` (4), `test_gdn_prefill_front_rejects_interleaved_layout`, `test_gdn_prefill_front_max_seqlen_and_placement`, `test_gdn_prefill_front_accumulates_products_in_fp32`, and a `@benchmark` function `test_gdn_prefill_front_benchmark`;
+- adds `test_gdn_prefill_front_matches_reference` (20 cases), `test_gdn_prefill_front_pad_slot` (2), `test_gdn_prefill_front_rejects_non_qwen38_heads` (4), `test_gdn_prefill_front_rejects_interleaved_layout`, `test_gdn_prefill_front_metadata_and_placement`, `test_gdn_prefill_front_flag_dtypes`, `test_gdn_prefill_front_accumulates_products_in_fp32`, and a `@benchmark` function `test_gdn_prefill_front_benchmark`;
 - on gfx942, `main()` runs the `gdn_prefill_front` pytest cases (CI runs the file as a script), then a summary table that asserts each candidate against the reference before timing it.
 
 Existing cases are unchanged. gfx942 CI runs these only with the `ci:mi300x` label.
