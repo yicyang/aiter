@@ -27,7 +27,7 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
     - all tensors on the same GPU.
   - `has_initial_state` may be bool, uint8, int32 or int64. Bool/uint8 (what SGLang passes) is read as bytes by the kernel, so there is no conversion launch; int64 is converted to int32.
   - At most 65535 chunks of 128 tokens in the batch (the grid y limit); more raise `ValueError`.
-  - `qkvz_layout="interleaved"` (Qwen3-Next) has the same shapes but another element order: the probe returns False and the op raises `ValueError`.
+  - `qkvz_layout` is a required keyword (no default, as in the fused decode ops; other aiter ops default it to `"interleaved"`). `"interleaved"` (Qwen3-Next) has the same shapes but another element order: the probe returns False and the op raises `ValueError`.
 - `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk); the chunks of all sequences are flattened (`sequence_ids` / `chunk_ids` of the metadata, checked and made contiguous by the op), so a ragged batch launches no empty workgroups. Heads vary fastest in the grid. A token group past the end of its sequence skips the conv.
   - Each thread loads 16-byte vectors of 8 channels for 8 tokens plus the 3-token causal halo.
   - The per-token L2 norm (q/k heads only; v heads skip it) is a 16-lane DPP all-reduce, so there is no LDS.
@@ -39,7 +39,7 @@ Existing ops and dispatch are not changed.
 
 ## Performance
 
-MI308X (gfx942, 80 CU), FlyDSL 0.5.3, Qwen3.8 shapes (TP2 `H/HV = 8/24`, TP1 `16/48`), every other sequence continues from a conv state. Median kernel time over 20 calls (torch profiler), same process for both paths, 2 runs on an idle GPU (after one warm-up shape). Each cell is the mean of the 2 runs (they agree within 1.2%). A 512 MB write evicts L2 and MALL before each call.
+MI308X (gfx942, 80 CU), FlyDSL 0.5.3, Qwen3.8 shapes (TP2 `H/HV = 8/24`, TP1 `16/48`), every other sequence continues from a conv state. Median kernel time over 20 calls after 5 warm-up calls (torch profiler; the reproducer below is the script that produced the table), same process for both paths, 2 runs on an idle GPU (after one warm-up shape). Each cell is the mean of the 2 runs (they agree within 1.2%). A 512 MB write evicts L2 and MALL before each call.
 
 Before = HIP `causal_conv1d_split_qkv_hip_fn` on the channel-last view (the backend validated on that layout) + `l2norm_fwd` on q and on k. Both paths get the same prefill metadata, built once outside the timed calls, and a bool `has_initial_state`.
 
@@ -65,7 +65,7 @@ Before = HIP `causal_conv1d_split_qkv_hip_fn` on the channel-last view (the back
 - Against the Triton split conv (`causal_conv1d_split_qkv_triton_fn`) + l2norm on the same view, the previous revision was 46% to 59% faster.
 - The `main()` table times with a warm cache and rotated arguments, so its numbers differ from the table above.
 
-Resources (final ISA): 156 VGPR, 0 scratch.
+Resources (final ISA): 148 VGPR, 0 scratch.
 
 <details><summary>Reproducer (cold cache)</summary>
 
@@ -76,14 +76,15 @@ import torch
 from torch.profiler import ProfilerActivity, profile
 from aiter.ops.causal_conv1d_fwd_split_qkv import causal_conv1d_split_qkv_hip_fn
 from aiter.ops.flydsl.gdn_prefill import flydsl_gdn_prefill_front
+from aiter.ops.prefill_batch_metadata import build_causal_conv_prefill_metadata
 from aiter.ops.triton._triton_kernels.gated_delta_net.utils.l2norm import l2norm_fwd
 
 D, dev = 128, "cuda"
 flush = torch.empty(512 << 20, dtype=torch.uint8, device=dev)
 
 
-def kernel_us(fn, reset, n=30):
-    for _ in range(3):
+def kernel_us(fn, reset, n=20):
+    for _ in range(5):
         reset(); fn()
     torch.cuda.synchronize()
     with profile(activities=[ProfilerActivity.CUDA]) as p:
@@ -99,7 +100,10 @@ def kernel_us(fn, reset, n=30):
     return round(sum(sorted(v)[len(v) // 2] * len(v) / n for v in t.values()), 1)
 
 
-for tp, lens in [(2, [12000]), (2, [12000, 4384]), (2, [1000] * 8), (1, [12000]), (1, [12000, 4384]), (1, [1000] * 8)]:
+cases = [(2, [4096]),  # warm-up shape, not in the table
+         (2, [12000]), (2, [12000, 4384]), (2, [1000] * 8), (2, [8192] + [128] * 63),
+         (2, [12000] + [1] * 64), (2, [12000] + [1] * 300), (1, [12000]), (1, [8192] + [128] * 63)]
+for tp, lens in cases:
     H, HV = 16 // tp, 48 // tp
     C = (2 * H + HV) * D
     T, N = sum(lens), len(lens)
@@ -110,15 +114,19 @@ for tp, lens in [(2, [12000]), (2, [12000, 4384]), (2, [1000] * 8), (1, [12000])
     hi = torch.arange(N, device=dev) % 2 == 1
     cs = cs0.clone()
     reset = lambda: cs.copy_(cs0)
+    # one metadata per batch, built outside the timed calls, shared by both paths
+    md = build_causal_conv_prefill_metadata(lens, query_start_loc=cu, block_sizes=(8, 16, 32, 64, 128))
 
     def before():
         q, k, v = causal_conv1d_split_qkv_hip_fn(
             x=qkvz[:, :C].t(), weight=w, bias=None, conv_states=cs, query_start_loc=cu,
-            k_dim=H * D, v_dim=HV * D, cache_indices=idx, has_initial_state=hi, activation="silu")
+            k_dim=H * D, v_dim=HV * D, cache_indices=idx, has_initial_state=hi, activation="silu",
+            metadata=md)
         return l2norm_fwd(q.view(1, T, H, D)), l2norm_fwd(k.view(1, T, H, D)), v
 
-    after = lambda: flydsl_gdn_prefill_front(qkvz, w, cs, idx, hi, cu, H, HV, max(lens))
-    print(f"TP{tp} {lens}: before {kernel_us(before, reset)}  after {kernel_us(after, reset)}")
+    after = lambda: flydsl_gdn_prefill_front(qkvz, w, cs, idx, hi, cu, H, HV, md, qkvz_layout="flat")
+    name = f"{lens[0]} + {len(lens) - 1} x {lens[-1]}" if len(lens) > 2 else str(lens)
+    print(f"TP{tp} {name}: before {kernel_us(before, reset)}  after {kernel_us(after, reset)}")
 ```
 
 </details>
@@ -152,7 +160,7 @@ None.
 
 ### Reviewed revision
 
-c7be591
+9c668eb
 
 ### Behavior and intent
 
@@ -162,7 +170,7 @@ New opt-in op only; no existing path changes, and no existing module imports the
 
 On MI308X (gfx942, 80 CU), FlyDSL 0.5.3:
 - `pytest op_tests/test_causal_conv1d_prefill_split_qkv.py`: 88 passed (58 existing, 30 new).
-- New cases cover 5 sequence layouts, including sequences shorter than the conv width, with and without initial state, for TP2 and TP1 heads. The conv state is asserted bit-identical (`torch.equal`) to `torch_reference`; q/k/v are checked with `checkAllclose` (rtol 1e-2, atol 2e-2, no mismatching element). A case with taps whose bf16-rounded products cancel checks that the products are summed in fp32 (it fails on a kernel that rounds them).
+- New cases cover 5 sequence layouts, including sequences shorter than the conv width, with and without initial state, for TP2 and TP1 heads. The conv state is asserted bit-identical (`torch.equal`) to `torch_reference`; q/k/v are checked with `checkAllclose` (rtol 1e-2, atol 1e-3, no mismatching element; with inputs scaled by 0.1, |v| has a median of ~0.006, so writing v as zeros or a uniform 5% error now fails). A case with taps whose bf16-rounded products cancel checks that the products are summed in fp32 (it fails on a kernel that rounds them).
 - `python op_tests/test_causal_conv1d_prefill_split_qkv.py`: the gfx942 summary table shows err 0 for both candidates.
 
 Unverified:
