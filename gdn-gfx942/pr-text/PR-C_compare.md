@@ -2,7 +2,7 @@
 
 - Open PR: https://github.com/ROCm/aiter/pull/8804 (draft; pushing the branch updates it)
 - Compare: https://github.com/ROCm/aiter/compare/main...yicyang:aiter:gdn-prefill-front-gfx942
-- Head branch: `yicyang:gdn-prefill-front-gfx942` @ `6c5b8f3` (signed off; main merged in)
+- Head branch: `yicyang:gdn-prefill-front-gfx942` @ `c7be591` (signed off; main merged in)
 - Base: `ROCm/aiter:main` @ `1312ebbad`
 - Title: `[FlyDSL] [gfx942] GDN prefill front: conv + split + q/k L2 norm in one launch`
 - Labels: `ci:mi300x` (required: without it, PR CI runs only gfx950 and skips every new gfx942 case)

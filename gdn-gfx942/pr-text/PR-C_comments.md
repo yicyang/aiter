@@ -28,7 +28,7 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
   - `has_initial_state` may be bool, uint8, int32 or int64. Bool/uint8 (what SGLang passes) is read as bytes by the kernel, so there is no conversion launch; int64 is converted to int32.
   - At most 65535 chunks of 128 tokens in the batch (the grid y limit); more raise `ValueError`.
   - `qkvz_layout="interleaved"` (Qwen3-Next) has the same shapes but another element order: the probe returns False and the op raises `ValueError`.
-- `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk); the chunks of all sequences are flattened (`sequence_ids` / `chunk_ids` of the metadata), so a ragged batch launches no empty workgroups. Heads vary fastest in the grid. A token group past the end of its sequence skips the conv.
+- `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk); the chunks of all sequences are flattened (`sequence_ids` / `chunk_ids` of the metadata, checked and made contiguous by the op), so a ragged batch launches no empty workgroups. Heads vary fastest in the grid. A token group past the end of its sequence skips the conv.
   - Each thread loads 16-byte vectors of 8 channels for 8 tokens plus the 3-token causal halo.
   - The per-token L2 norm (q/k heads only; v heads skip it) is a 16-lane DPP all-reduce, so there is no LDS.
   - Numerics follow the HIP split conv it replaces: fp32 multiply-add over the 4 taps (products are not rounded to bf16), SiLU, then one round-to-nearest-even to bf16 (the HIP kernel truncates).
@@ -152,7 +152,7 @@ None.
 
 ### Reviewed revision
 
-6c5b8f3
+c7be591
 
 ### Behavior and intent
 
