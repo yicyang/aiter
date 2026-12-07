@@ -2,8 +2,8 @@
 
 - Open PR: https://github.com/ROCm/aiter/pull/8804 (draft; pushing the branch updates it)
 - Compare: https://github.com/ROCm/aiter/compare/main...yicyang:aiter:gdn-prefill-front-gfx942
-- Head branch: `yicyang:gdn-prefill-front-gfx942` @ `9c668eb` (signed off; main merged in)
-- Base: `ROCm/aiter:main` @ `1312ebbad`
+- Head branch: `yicyang:gdn-prefill-front-gfx942` @ `21e0244` (signed off; main merged in)
+- Base: `ROCm/aiter:main` @ `ecfa616d8` (merge base)
 - Title: `[FlyDSL] [gfx942] GDN prefill front: conv + split + q/k L2 norm in one launch`
 - Labels: `ci:mi300x` (required: without it, PR CI runs only gfx950 and skips every new gfx942 case)
 - Description: paste `PR-C_comments.md` as the PR body.
@@ -15,8 +15,9 @@ New opt-in op. `gdn_prefill_front_supported()` accepts only gfx942 and the Qwen3
 ## Files changed
 
 ```
-aiter/ops/flydsl/gdn_prefill.py                  | 186 +++++++++++++++
- aiter/ops/flydsl/kernels/gdn_prefill_front.py    | 284 +++++++++++++++++++++++
- op_tests/test_causal_conv1d_prefill_split_qkv.py | 235 ++++++++++++++++++-
- 3 files changed, 704 insertions(+), 1 deletion(-)
+ aiter/ops/flydsl/gdn_prefill.py                  | 288 +++++++++++++++++++++++++++
+ aiter/ops/flydsl/kernels/gdn/__init__.py         |   7 +
+ aiter/ops/flydsl/kernels/gdn/prefill_front.py    | 296 ++++++++++++++++++++++++++++
+ op_tests/test_causal_conv1d_prefill_split_qkv.py | 449 ++++++++++++++++++++++++++++++++++++++++++-
+ 4 files changed, 1039 insertions(+), 1 deletion(-)
 ```

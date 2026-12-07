@@ -28,12 +28,12 @@ The model passes the in_proj rows as a channel-last view (`qkvz[:, :conv_dim].t(
   - `has_initial_state` may be bool, uint8, int32 or int64. Bool/uint8 (what SGLang passes) is read as bytes by the kernel, so there is no conversion launch; int64 is converted to int32.
   - At most 65535 chunks of 128 tokens in the batch (the grid y limit); more raise `ValueError`.
   - `qkvz_layout` is a required keyword (no default, as in the fused decode ops; other aiter ops default it to `"interleaved"`). `"interleaved"` (Qwen3-Next) has the same shapes but another element order: the probe returns False and the op raises `ValueError`.
-- `aiter/ops/flydsl/kernels/gdn_prefill_front.py` (new): one workgroup per (head, 128-token chunk); the chunks of all sequences are flattened (`sequence_ids` / `chunk_ids` of the metadata, checked and made contiguous by the op), so a ragged batch launches no empty workgroups. Heads vary fastest in the grid. A token group past the end of its sequence skips the conv.
+- `aiter/ops/flydsl/kernels/gdn/prefill_front.py` (new, in the GDN kernel folder `kernels/gdn/`, whose `__init__.py` is identical in the fused decode PR): one workgroup per (head, 128-token chunk); the chunks of all sequences are flattened (`sequence_ids` / `chunk_ids` of the metadata, checked and made contiguous by the op), so a ragged batch launches no empty workgroups. Heads vary fastest in the grid. A token group past the end of its sequence skips the conv.
   - Each thread loads 16-byte vectors of 8 channels for 8 tokens plus the 3-token causal halo.
   - The per-token L2 norm (q/k heads only; v heads skip it) is a 16-lane DPP all-reduce, so there is no LDS.
   - Numerics follow the HIP split conv it replaces: fp32 multiply-add over the 4 taps (products are not rounded to bf16), SiLU, then one round-to-nearest-even to bf16 (the HIP kernel truncates).
   - The chunk-0 workgroup of a sequence writes the last 3 raw inputs back to its conv state slot.
-- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a ragged batch (one long and 32 short sequences) against the reference with and without prebuilt metadata, rejection cases for TP4 rows, the interleaved layout, a host-side state, overlapping slots and `has_initial_state` of another rank or dtype (it must be 1-D bool/int32/int64). `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it, and passes the HIP path a prefill metadata built once outside the timed calls (as the existing benchmark in this file does).
+- `op_tests/test_causal_conv1d_prefill_split_qkv.py`: gfx942 cases against the file's `torch_reference` plus an fp32 L2 norm, a pad-slot case, a ragged batch (one long and 32 short sequences) against the reference with and without prebuilt metadata, rejection cases for TP4 rows, the interleaved layout, a host-side state, overlapping slots and `has_initial_state` of another rank or dtype (it must be 1-D bool/int32/int64); mixed per-sequence flags are also checked against the reference. `main()`, which CI runs, first runs these cases through pytest and fails on a miss; its gfx942 summary table asserts each candidate matches the reference before timing it, and passes the HIP path a prefill metadata built once outside the timed calls (as the existing benchmark in this file does).
 
 Existing ops and dispatch are not changed.
 
@@ -160,7 +160,7 @@ None.
 
 ### Reviewed revision
 
-9c668eb
+21e0244
 
 ### Behavior and intent
 

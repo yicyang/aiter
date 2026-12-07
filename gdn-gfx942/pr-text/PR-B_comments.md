@@ -23,11 +23,11 @@ On gfx942 with an fp32 state, the Qwen3.5/3.8 linear-attention decode needs two 
   - The two ops re-run this probe and raise `ValueError` on a miss, so the kernels never run off gfx942 or off these shapes, even if a caller skips the probe.
   - `qkvz_layout` is a required keyword (no default; same name as in the gfx950 `fused_gdn_decode_qkvz`, which defaults to `"interleaved"`): `"interleaved"` (Qwen3-Next) has the same shapes but another element order, so the probe returns False and the ops raise.
   - Every size, layout and dtype check of the two ops raises `ValueError` (not `assert`, which `python -O` strips).
-- `aiter/ops/flydsl/kernels/gdn_decode_fused.py`, `gdn_verify_fused.py` (new): one workgroup per (request, v-head), 256 threads.
+- `aiter/ops/flydsl/kernels/gdn/decode_fused.py`, `verify_fused.py` (new, in the GDN kernel folder `kernels/gdn/`): one workgroup per (request, v-head), 256 threads.
   - Conv + SiLU with the same bf16 rounding as the Triton kernels; softplus uses `log1p`, which keeps precision for very negative gates. The conv state is shifted in place. The q/k channels, shared by `HV/H` workgroups, are written back by the last reader (per-(request, k-head) arrival counter, reset by that reader).
   - The 64 KB state slice is loaded with all 16 `dwordx4` loads issued before the first wait, with the `nt` cache policy.
   - Verify writes each step's state and conv window to the intermediate caches. Pad rows (`index < 0`) write a zero output and no cache.
-- The ops also check that every output, index and intermediate-cache tensor is on the input's GPU, that the intermediate conv window has at least `conv_dim` channels, that in_proj rows and the o/z outputs each stay within 32-bit buffer offsets (to the end of the last row; broadcast in_proj rows do not bound the outputs), that a request's T steps of intermediate state and conv window stay within 32-bit offsets of its row, that the pools and intermediate caches are not empty when there are requests, that the conv state and window have a unit-stride axis, and that verify gets 1 to 8 draft tokens (its LDS holds 2 KiB per token; 8 tokens compile to 166 VGPR, no scratch). An empty batch returns without a launch.
+- The ops also check that every output, index and intermediate-cache tensor is on the input's GPU, that the intermediate conv window has at least `conv_dim` channels, that in_proj rows and the o/z outputs each stay within 32-bit buffer offsets (to the end of the last row; broadcast in_proj rows do not bound the outputs), that a request's T steps of intermediate state and conv window stay within 32-bit offsets of its row, that the pools and intermediate caches are not empty when there are requests, that the conv state and window have a unit-stride axis (the in_proj, conv state and conv window layouts each get their own compiled handle), and that verify gets 1 to 8 draft tokens (its LDS holds 2 KiB per token; 8 tokens compile to 166 VGPR, no scratch). An empty batch returns without a launch.
 - `op_tests/test_flydsl_linear_attention.py`: gfx942 cases against a torch reference (L2 norm with the kernel's `1e-6`), an 8-draft-token case, finite outputs, z and states (an unwritten NaN-sentinel element fails), outputs (rtol 2e-2, atol 1e-4; |o| has a median of ~0.003) and states (1e-4) with every element within 4x the tolerance (a skipped or wrong update is off by the size of the update; a negative control that skips one row of one state update fails) and at most 0.1% beyond the tolerance itself (fp32 rounding, which at batch 128 puts up to 2.5e-4 error into a few heads), bit-exact assertions for copied values, pad rows, the read-only state and cache rows of no live request (not only the mismatch ratio), probe and rejection cases (host-side tensors, per-stream counters, undersized or empty buffers, rank-0 projections, no unit-stride axis, rows past 2 GiB, too many draft tokens, empty batch). `main()`, which CI runs, first runs these cases through pytest and fails on a miss, then prints the gfx942 summary table.
 
 Existing ops and dispatch are not changed.
@@ -160,7 +160,7 @@ None.
 
 ### Reviewed revision
 
-3d00185
+cf4043c
 
 ### Behavior and intent
 
@@ -173,7 +173,7 @@ New opt-in ops only; no existing path changes, and no existing module imports th
 ### Validation and unverified scope
 
 On MI308X (gfx942, 80 CU), FlyDSL 0.5.3:
-- `pytest op_tests/test_flydsl_linear_attention.py`: 52 passed, 21 skipped (the gfx950-only cases).
+- `pytest op_tests/test_flydsl_linear_attention.py`: 54 passed, 21 skipped (the gfx950-only cases).
 - `python op_tests/test_flydsl_linear_attention.py`: the summary table shows err 0 for every gfx942 row.
 - Conv states, conv windows and z are bit-identical to the reference; states are within 1e-4. The verify SSM state is checked read-only, and pad rows are checked to be zero against a NaN-filled output.
 - A cross-device call (cuda:0, then cuda:1, in one process) gives bit-identical results.
