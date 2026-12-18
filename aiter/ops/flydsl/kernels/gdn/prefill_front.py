@@ -229,7 +229,8 @@ def create_gdn_prefill_front_kernel(
                         for c in range_constexpr(_OCT):
                             ss = ss + ys[c] * ys[c]
                         ss = row16_sum_f32(ss)
-                        inv = fx.Float32(1.0) / fx.math.sqrt(ss + fx.Float32(l2_eps))
+                        # hardware rsqrt (1 ulp): the exact sqrt + divide is ~20 VALU per token
+                        inv = fx.math.rsqrt(ss + fx.Float32(l2_eps), fastmath="afn")
                         ovec = _pack8([_bf16_round(ys[c] * inv) for c in range(_OCT)])
                     tok = tok0 + fx.Int32(t)
                     gtok = start + tok
