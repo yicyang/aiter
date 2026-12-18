@@ -909,6 +909,82 @@ def test_gdn_prefill_front_accumulates_products_in_fp32():
     assert q[0, 1].abs().min() > 0, "cancelled products: q is zero"
 
 
+_PACK_LAYOUTS = {
+    "long+40x1": [300] + [1] * 40,
+    "mixed_short": [1, 2, 3, 5, 8, 9, 15, 16, 17, 1, 2, 31, 7, 1, 64, 4],
+    "64x1": [1] * 64,
+    "short+long+short": [2] * 20 + [500] + [1, 3] * 10,
+}
+
+
+@_gdn_front_only
+@pytest.mark.parametrize("layout", sorted(_PACK_LAYOUTS))
+@pytest.mark.parametrize("flags", ["none", "all", "mixed"])
+@pytest.mark.parametrize("num_k_heads,num_v_heads", [(8, 24), (16, 48)])
+def test_gdn_prefill_front_packed_matches_unpacked(
+    monkeypatch, layout, flags, num_k_heads, num_v_heads
+):
+    """The packed grid (8-token chunks of short sequences share a workgroup) computes
+    every token exactly as the 128-token grid does: q/k/v and the conv state are
+    bit-identical, with padding and separate source / destination slots."""
+    import aiter.ops.flydsl.gdn_prefill as gp
+    from aiter.ops.prefill_batch_metadata import build_causal_conv_prefill_metadata
+
+    lens = _PACK_LAYOUTS[layout]
+    cu = [0] + list(itertools.accumulate(lens))
+    qkvz, w, cs, _, _, qsl = make_gdn_front_inputs(cu, num_k_heads, num_v_heads, True)
+    n = len(lens)
+    hi = {
+        "none": torch.zeros(n, dtype=torch.bool, device="cuda"),
+        "all": torch.ones(n, dtype=torch.bool, device="cuda"),
+        "mixed": torch.arange(n, device="cuda") % 3 == 1,
+    }[flags]
+    # slot 0 of the pool stays untouched: sequence 1 is padding (source -1), sequence 2
+    # writes no state (destination -1), sequence 3 reads a shared read-only slot
+    dst = torch.arange(1, n + 1, dtype=torch.int32, device="cuda")
+    src = dst.clone()
+    src[1] = -1
+    dst[2] = -1
+    src[3] = n + 1
+    md = build_causal_conv_prefill_metadata(
+        lens, query_start_loc=qsl, block_sizes=(8, 128)
+    )
+    used = []
+    orig = gp._launcher
+
+    def spy(*args):
+        used.append(args[-1])
+        return orig(*args)
+
+    monkeypatch.setattr(gp, "_launcher", spy)
+    outs = {}
+    for mode, saving in (("packed", -1.0), ("grid128", 2.0)):
+        monkeypatch.setattr(gp, "_PACK_MIN_SAVING", saving)
+        cs_work = cs.clone()
+        q, k, v = gp.flydsl_gdn_prefill_front(
+            qkvz,
+            w,
+            cs_work,
+            dst,
+            hi,
+            qsl,
+            num_k_heads,
+            num_v_heads,
+            md,
+            qkvz_layout="flat",
+            cache_indices_in=src,
+        )
+        outs[mode] = (q, k, v, cs_work)
+    assert used == [True, False], used
+    live = torch.ones(cu[-1], dtype=torch.bool, device="cuda")
+    live[cu[1] : cu[2]] = False  # padding: no output
+    for name, a, b in zip(("q", "k", "v"), outs["packed"][:3], outs["grid128"][:3]):
+        assert torch.equal(a[0, live], b[0, live]), f"packed {name} differs"
+    assert torch.equal(
+        outs["packed"][3], outs["grid128"][3]
+    ), "packed conv state differs"
+
+
 @_gdn_front_only
 def test_gdn_prefill_front_metadata_and_placement():
     """A ragged batch (one long sequence, many short ones) matches the reference.

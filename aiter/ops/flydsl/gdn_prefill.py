@@ -27,7 +27,12 @@ from ..prefill_batch_metadata import (
     ChunkGrid,
     build_causal_conv_prefill_metadata,
 )
-from .kernels.gdn.prefill_front import CHUNK_TOKENS, create_gdn_prefill_front_kernel
+from .kernels.gdn.prefill_front import (
+    CHUNK_TOKENS,
+    GROUP_TOKENS,
+    GROUPS_PER_ROW,
+    create_gdn_prefill_front_kernel,
+)
 from .kernels.tensor_shim import _run_compiled
 
 __all__ = ["CHUNK_TOKENS", "flydsl_gdn_prefill_front", "gdn_prefill_front_supported"]
@@ -111,22 +116,37 @@ def gdn_prefill_front_supported(
 
 
 @functools.cache
-def _launcher(device_index: int, num_k_heads: int, num_v_heads: int, flag_bytes: bool):
+def _launcher(
+    device_index: int,
+    num_k_heads: int,
+    num_v_heads: int,
+    flag_bytes: bool,
+    packed: bool = False,
+):
     """One launcher per GPU: a compiled handle built on one device does not launch
     on another, and ``_run_compiled`` caches the first handle it builds."""
     return create_gdn_prefill_front_kernel(
-        num_k_heads, num_v_heads, flag_bytes=flag_bytes
+        num_k_heads, num_v_heads, flag_bytes=flag_bytes, packed=packed
     )
 
 
+# Pack the 8-token chunks of short sequences into shared workgroups when that cuts the
+# workgroups per head by at least this fraction (long sequences keep the 128 grid).
+_PACK_MIN_SAVING = 0.25
+
+
 def _chunk_grid(
-    metadata, query_start_loc: torch.Tensor, num_seqs: int, num_rows: int
+    metadata,
+    query_start_loc: torch.Tensor,
+    num_seqs: int,
+    num_rows: int,
+    block: int = CHUNK_TOKENS,
 ) -> ChunkGrid:
-    """The flattened (sequence, 128-token chunk) grid of this batch."""
+    """The flattened (sequence, ``block``-token chunk) grid of this batch."""
     if metadata is None:
         seq_lens = query_start_loc.diff().tolist()  # one device-to-host copy
         metadata = build_causal_conv_prefill_metadata(
-            seq_lens, query_start_loc=query_start_loc, block_sizes=(CHUNK_TOKENS,)
+            seq_lens, query_start_loc=query_start_loc, block_sizes=(block,)
         )
     _require(
         isinstance(metadata, CausalConvPrefillMetadata),
@@ -138,13 +158,13 @@ def _chunk_grid(
         sum(metadata.layout.seq_lens_cpu) <= num_rows,
         "metadata describes more tokens than qkvz has rows",
     )
-    if CHUNK_TOKENS not in metadata.chunk_grids:
+    if block not in metadata.chunk_grids:
         metadata = build_causal_conv_prefill_metadata(
             metadata.layout.seq_lens_cpu,
             query_start_loc=query_start_loc,
-            block_sizes=(CHUNK_TOKENS,),
+            block_sizes=(block,),
         )
-    grid = metadata.get_chunk_grid(CHUNK_TOKENS)
+    grid = metadata.get_chunk_grid(block)
     # the kernel reads both arrays as dense int32 [total_chunks] on this device; a
     # grid shared by the caller may be a strided view
     for name in ("sequence_ids", "chunk_ids"):
@@ -251,9 +271,17 @@ def flydsl_gdn_prefill_front(
     if T == 0 or N == 0:
         return q, k, v
     grid = _chunk_grid(metadata, qsl_in, N, T)
+    packed = False
+    if metadata is not None and grid.total_chunks > 0:
+        lens = metadata.layout.seq_lens_cpu
+        rows = -(-sum(-(-n // GROUP_TOKENS) for n in lens) // GROUPS_PER_ROW)
+        if rows <= (1 - _PACK_MIN_SAVING) * grid.total_chunks:
+            grid = _chunk_grid(metadata, qsl_in, N, T, block=GROUP_TOKENS)
+            packed = True
+    grid_rows = -(-grid.total_chunks // GROUPS_PER_ROW) if packed else grid.total_chunks
     _require(
-        grid.total_chunks <= _MAX_GRID_Y,
-        f"at most {_MAX_GRID_Y} chunks of 128 tokens, got {grid.total_chunks}",
+        grid_rows <= _MAX_GRID_Y,
+        f"at most {_MAX_GRID_Y} chunks of 128 tokens, got {grid_rows}",
     )
     flag_bytes = False
     if has_initial_state is None:
@@ -285,7 +313,7 @@ def flydsl_gdn_prefill_front(
     if grid.total_chunks == 0:
         return q, k, v
     with torch.cuda.device(qkvz.device):
-        exe = _launcher(torch.cuda.current_device(), H, HV, flag_bytes)
+        exe = _launcher(torch.cuda.current_device(), H, HV, flag_bytes, packed)
         _run_compiled(
             exe,
             qkvz,
@@ -303,6 +331,7 @@ def flydsl_gdn_prefill_front(
             qkvz.stride(0) // 8,
             conv_state.stride(0) * conv_state.element_size(),
             grid.total_chunks,
+            grid_rows,
             torch.cuda.current_stream(),
         )
     return q, k, v

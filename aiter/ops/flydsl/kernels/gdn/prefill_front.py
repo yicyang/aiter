@@ -73,14 +73,24 @@ def _load8(view, unit_idx):
 
 
 def create_gdn_prefill_front_kernel(
-    num_k_heads: int, num_v_heads: int, l2_eps: float = 1e-6, flag_bytes: bool = False
+    num_k_heads: int,
+    num_v_heads: int,
+    l2_eps: float = 1e-6,
+    flag_bytes: bool = False,
+    packed: bool = False,
 ):
     """``flag_bytes``: has_initial_state holds one byte per sequence (bool or uint8)
-    instead of an int32, so callers pass a bool tensor without a conversion launch."""
+    instead of an int32, so callers pass a bool tensor without a conversion launch.
+
+    ``packed``: the grid rows are groups of ``_NT // 16`` entries of the batch's
+    ``_TG``-token chunk grid instead of one 128-token chunk each. Every 16-lane token
+    group takes its own (sequence, 8-token chunk) entry, so short sequences share a
+    workgroup instead of leaving 15 of its 16 token groups idle."""
     H, HV, D = num_k_heads, num_v_heads, _D
     QK_DIM = 2 * H * D
     NG = 2 * H + HV
     name = f"gdn_prefill_front_h{H}x{HV}_d{D}" + ("_b8" if flag_bytes else "")
+    name += "_pk" if packed else ""
 
     @flyc.kernel(name=name, known_block_size=[_NT, 1, 1])
     def kernel(
@@ -98,6 +108,7 @@ def create_gdn_prefill_front_kernel(
         v_mem: fx.Tensor,  # bf16 [T, HV, D]
         x_row_units: fx.Int32,  # qkvz row stride in 16-byte units
         conv_slot_bytes: fx.Int64,  # conv state slot stride in bytes
+        num_entries: fx.Int32,  # entries of the chunk grid (packed: 8-token chunks)
     ):
         # 16-byte views: one unit = 8 bf16 = 4 i32
         x = ptr_buf_tensor(x_mem, fx.BFloat16, unit_elems=_OCT)
@@ -108,21 +119,43 @@ def create_gdn_prefill_front_kernel(
 
         tid = fx.thread_idx.x
         grp = fx.block_idx.x
-        seq = _sload_i32(seq_ids_mem, fx.block_idx.y)
-        chunk = _sload_i32(chunk_ids_mem, fx.block_idx.y)
-        start = _sload_i32(cu_mem, seq)
-        seqlen = _sload_i32(cu_mem, seq + fx.Int32(1)) - start
-        slot_out = _sload_i32(cache_idx_mem, seq)
-        slot_in = _sload_i32(cache_idx_in_mem, seq)
-        if fx.const_expr(flag_bytes):
-            flags = ptr_buf_tensor(has_init_mem, fx.Uint8)
-            has_init = fx.Uint8(flags[seq]).to(fx.Int32) != fx.Int32(0)
-        else:
-            has_init = _sload_i32(has_init_mem, seq) != fx.Int32(0)
-
         oct_ = tid % fx.Int32(_LANES_PER_TOK)
         tgi = tid // fx.Int32(_LANES_PER_TOK)
-        tok0 = chunk * fx.Int32(CHUNK_TOKENS) + tgi * fx.Int32(_TG)
+        if fx.const_expr(packed):
+            # per token group (non-uniform): its own sequence and 8-token chunk
+            entry = fx.block_idx.y * fx.Int32(_NT // _LANES_PER_TOK) + tgi
+            has_entry = entry < num_entries
+            e = has_entry.select(entry, fx.Int32(0))
+            seq = fx.Int32(ptr_buf_tensor(seq_ids_mem, fx.Int32)[e])
+            chunk = fx.Int32(ptr_buf_tensor(chunk_ids_mem, fx.Int32)[e])
+            cu = ptr_buf_tensor(cu_mem, fx.Int32)
+            start = fx.Int32(cu[seq])
+            seqlen = fx.Int32(cu[seq + fx.Int32(1)]) - start
+            slot_out = fx.Int32(ptr_buf_tensor(cache_idx_mem, fx.Int32)[seq])
+            slot_in = fx.Int32(ptr_buf_tensor(cache_idx_in_mem, fx.Int32)[seq])
+            if fx.const_expr(flag_bytes):
+                flags = ptr_buf_tensor(has_init_mem, fx.Uint8)
+                has_init = fx.Uint8(flags[seq]).to(fx.Int32) != fx.Int32(0)
+            else:
+                has_init = fx.Int32(
+                    ptr_buf_tensor(has_init_mem, fx.Int32)[seq]
+                ) != fx.Int32(0)
+            tok0 = chunk * fx.Int32(_TG)
+            first_group = chunk == fx.Int32(0)
+        else:
+            seq = _sload_i32(seq_ids_mem, fx.block_idx.y)
+            chunk = _sload_i32(chunk_ids_mem, fx.block_idx.y)
+            start = _sload_i32(cu_mem, seq)
+            seqlen = _sload_i32(cu_mem, seq + fx.Int32(1)) - start
+            slot_out = _sload_i32(cache_idx_mem, seq)
+            slot_in = _sload_i32(cache_idx_in_mem, seq)
+            if fx.const_expr(flag_bytes):
+                flags = ptr_buf_tensor(has_init_mem, fx.Uint8)
+                has_init = fx.Uint8(flags[seq]).to(fx.Int32) != fx.Int32(0)
+            else:
+                has_init = _sload_i32(has_init_mem, seq) != fx.Int32(0)
+            tok0 = chunk * fx.Int32(CHUNK_TOKENS) + tgi * fx.Int32(_TG)
+            first_group = (chunk == fx.Int32(0)) & (tgi == fx.Int32(0))
 
         is_q = grp < fx.Int32(H)
         is_k = (grp >= fx.Int32(H)) & (grp < fx.Int32(2 * H))
@@ -133,7 +166,12 @@ def create_gdn_prefill_front_kernel(
         )
         ch_u = ch0 // fx.Int32(_OCT) + oct_  # my 8 channels, in 16-byte units
 
-        active = (chunk * fx.Int32(CHUNK_TOKENS) < seqlen) & (slot_in >= fx.Int32(0))
+        if fx.const_expr(packed):
+            active = has_entry & (slot_in >= fx.Int32(0))
+        else:
+            active = (chunk * fx.Int32(CHUNK_TOKENS) < seqlen) & (
+                slot_in >= fx.Int32(0)
+            )
         if active:
             # conv taps of my 8 channels: w[c*4 + j], 32 values in 4 units
             wv = []
@@ -213,13 +251,10 @@ def create_gdn_prefill_front_kernel(
                     if in_seq & is_v:
                         buf_copy_store(out_v, v_u, ovec, fx.Int32, 4)
 
-            # Final conv state, by the chunk-0 / token-group-0 threads. They read the
-            # initial state above, so the in-place update needs no barrier.
-            if (
-                (chunk == fx.Int32(0))
-                & (tgi == fx.Int32(0))
-                & (slot_out >= fx.Int32(0))
-            ):
+            # Final conv state, by the threads of the sequence's first token group.
+            # Only they read the initial state above, so the in-place update needs no
+            # barrier.
+            if first_group & (slot_out >= fx.Int32(0)):
                 news = []
                 tail = []
                 for k3 in range_constexpr(3):
@@ -263,6 +298,7 @@ def create_gdn_prefill_front_kernel(
         x_row_units: fx.Int32,
         conv_slot_bytes: fx.Int64,
         total_chunks: fx.Int32,
+        grid_rows: fx.Int32,
         stream: fx.Stream,
     ):
         kernel(
@@ -280,7 +316,8 @@ def create_gdn_prefill_front_kernel(
             v_mem,
             x_row_units,
             conv_slot_bytes,
-        ).launch(grid=(NG, total_chunks, 1), block=(_NT, 1, 1), stream=stream)
+            total_chunks,
+        ).launch(grid=(NG, grid_rows, 1), block=(_NT, 1, 1), stream=stream)
 
     launch.compile_hints = {
         "llvm_options": {
@@ -291,4 +328,12 @@ def create_gdn_prefill_front_kernel(
     return launch
 
 
-__all__ = ["CHUNK_TOKENS", "create_gdn_prefill_front_kernel"]
+GROUP_TOKENS = _TG  # packed grid: entries of this many tokens
+GROUPS_PER_ROW = _NT // _LANES_PER_TOK  # packed grid: entries per workgroup
+
+__all__ = [
+    "CHUNK_TOKENS",
+    "GROUPS_PER_ROW",
+    "GROUP_TOKENS",
+    "create_gdn_prefill_front_kernel",
+]
