@@ -24,10 +24,13 @@ write slots may differ so a prefix checkpoint can remain shared and read-only.
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl._mlir.dialects.rocdl import rsq as _rocdl_rsq
 from flydsl.expr import range_constexpr
+from flydsl.expr.typing import T
 
 from aiter.ops.flydsl.kernels.act import sigmoid_f32
 from aiter.ops.flydsl.kernels.dpp_utils import row16_sum_f32
+from aiter.ops.flydsl.kernels.tensor_shim import _to_raw as _raw
 from aiter.ops.flydsl.kernels.tensor_shim import (
     buf_base_i64,
     buf_copy_load,
@@ -218,19 +221,24 @@ def create_gdn_prefill_front_kernel(
                 for t in range_constexpr(_TG):
                     ys = []
                     for c in range_constexpr(_OCT):
-                        acc = fx.Float32(0.0)
-                        for j in range_constexpr(4):
-                            acc = acc + rows[t + j][c] * wv[c * 4 + j]
+                        # fused multiply-add over the taps (v_pk_fma_f32 after SLP); the
+                        # products stay unrounded as in the separate mul + add
+                        acc = rows[t][c] * wv[c * 4]
+                        for j in range_constexpr(1, 4):
+                            acc = fx.math.fma(rows[t + j][c], wv[c * 4 + j], acc)
                         ys.append(_bf16_round(acc * sigmoid_f32(acc)))
                     ovec = _pack8(ys)
                     # q/k heads only (uniform per workgroup): v heads skip the norm
                     if is_qk:
-                        ss = fx.Float32(0.0)
-                        for c in range_constexpr(_OCT):
-                            ss = ss + ys[c] * ys[c]
+                        ss = ys[0] * ys[0]
+                        for c in range_constexpr(1, _OCT):
+                            ss = fx.math.fma(ys[c], ys[c], ss)
                         ss = row16_sum_f32(ss)
-                        # hardware rsqrt (1 ulp): the exact sqrt + divide is ~20 VALU per token
-                        inv = fx.math.rsqrt(ss + fx.Float32(l2_eps), fastmath="afn")
+                        # hardware rsqrt (v_rsq_f32, 1 ulp): the exact sqrt + divide is
+                        # ~20 VALU per token
+                        inv = fx.Float32(
+                            _rocdl_rsq(T.f32, _raw(ss + fx.Float32(l2_eps)))
+                        )
                         ovec = _pack8([_bf16_round(ys[c] * inv) for c in range(_OCT)])
                     tok = tok0 + fx.Int32(t)
                     gtok = start + tok
