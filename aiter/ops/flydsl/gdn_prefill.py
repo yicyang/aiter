@@ -279,15 +279,23 @@ def flydsl_gdn_prefill_front(
     grid = _chunk_grid(metadata, qsl_in, N, T)
     packed = False
     if metadata is not None and grid.total_chunks > 0:
-        lens = metadata.layout.seq_lens_cpu
-        rows = -(-sum(-(-n // GROUP_TOKENS) for n in lens) // GROUPS_PER_ROW)
+        # host side only: the 8-token grid's size if the caller built it (O(1)),
+        # else from the host lengths (O(N); that grid is then built from them anyway)
+        g8 = metadata.chunk_grids.get(GROUP_TOKENS)
+        n8 = (
+            g8.total_chunks
+            if g8 is not None
+            else sum(-(-n // GROUP_TOKENS) for n in metadata.layout.seq_lens_cpu)
+        )
+        rows = -(-n8 // GROUPS_PER_ROW)
         if rows <= (1 - _PACK_MIN_SAVING) * grid.total_chunks:
             grid = _chunk_grid(metadata, qsl_in, N, T, block=GROUP_TOKENS)
             packed = True
     grid_rows = -(-grid.total_chunks // GROUPS_PER_ROW) if packed else grid.total_chunks
     _require(
         grid_rows <= _MAX_GRID_Y,
-        f"at most {_MAX_GRID_Y} chunks of 128 tokens, got {grid_rows}",
+        f"at most {_MAX_GRID_Y} chunks of 128 tokens (or rows of 16 packed 8-token "
+        f"chunks), got {grid_rows}",
     )
     flag_bytes = False
     if has_initial_state is None:
