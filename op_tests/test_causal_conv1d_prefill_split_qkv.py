@@ -976,6 +976,33 @@ def test_gdn_prefill_front_packed_matches_unpacked(
         )
         outs[mode] = (q, k, v, cs_work)
     assert used == [True, False], used
+    # the packed run against the torch reference (in-place slots, all sequences live)
+    monkeypatch.setattr(gp, "_PACK_MIN_SAVING", -1.0)
+    ci = torch.arange(1, n + 1, dtype=torch.int32, device="cuda")
+    ref = gdn_front_reference(qkvz, w, cs, qsl, ci, hi, num_k_heads, num_v_heads)
+    cs_ref_run = cs.clone()
+    got = gp.flydsl_gdn_prefill_front(
+        qkvz,
+        w,
+        cs_ref_run,
+        ci,
+        hi,
+        qsl,
+        num_k_heads,
+        num_v_heads,
+        md,
+        qkvz_layout="flat",
+    )
+    for name, g, want in zip(("q", "k", "v"), got, ref[:3]):
+        err = checkAllclose(
+            want.to(dtypes.fp32),
+            g.to(dtypes.fp32),
+            rtol=1e-2,
+            atol=1e-3,
+            msg=f"gdn front packed {name}",
+        )
+        assert err == 0, f"gdn front packed {name}: mismatch ratio {err}"
+    assert torch.equal(cs_ref_run, ref[3].to(cs.dtype)), "packed conv_state not exact"
     live = torch.ones(cu[-1], dtype=torch.bool, device="cuda")
     live[cu[1] : cu[2]] = False  # padding: no output
     for name, a, b in zip(("q", "k", "v"), outs["packed"][:3], outs["grid128"][:3]):

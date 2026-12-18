@@ -4,22 +4,25 @@
 """Gated DeltaNet prefill front end for gfx942: in_proj qkvz rows -> varlen causal
 conv (width 4) + SiLU -> q/k/v split -> q/k L2 norm, in one pass.
 
-Grid (2H + HV, total_chunks): one workgroup per (head, 128-token chunk of a
+Grid (2H + HV, rows). By default one workgroup per (head, 128-token chunk of a
 sequence), the chunks flattened as in CausalConvPrefillMetadata (sequence_ids /
-chunk_ids), so a ragged batch launches no empty workgroups. Heads vary fastest, so
-concurrent workgroups read neighbouring 256-byte head slices of the same rows; each
-still reads its rows at the qkvz row stride. A token group past the end of its
-sequence skips the conv. 8 KiB rows (TP4) are rejected by
-``gdn_prefill_front_supported``: their time depends on the qkvz / output placement.
-Each thread owns 8 channels (one 16-byte vector) of 8 consecutive tokens and keeps
-the 3-token causal halo in registers. The 16 lanes of a token sit in one DPP row,
-so the per-token L2 norm is a DPP all-reduce without LDS.
+chunk_ids), so a ragged batch launches no empty workgroups. The ``packed`` variant
+(``_pk``) is for batches of many short sequences: its rows hold 16 entries of the
+8-token chunk grid, one per token group, so short sequences share a workgroup
+instead of leaving most of its token groups idle. Heads vary fastest, so concurrent
+workgroups read neighbouring 256-byte head slices of the same rows; each still
+reads its rows at the qkvz row stride. A token group past the end of its sequence
+skips the conv. Each thread owns 8 channels (one 16-byte vector) of 8 consecutive
+tokens and keeps the 3-token causal halo in registers. The 16 lanes of a token sit
+in one DPP row, so the per-token L2 norm is a DPP all-reduce without LDS.
 
-Numerics follow the HIP conv split kernel this replaces: fp32 multiply-add over the 4
-taps, SiLU, rounded to bf16, then y / sqrt(sum(y^2) + eps) for q and k. The
-chunk-0 workgroup of a sequence reads the initial conv state (when has_initial_state)
-and writes the final conv state (the raw inputs of the last 3 tokens). Read and
-write slots may differ so a prefix checkpoint can remain shared and read-only.
+Numerics: fp32 fused multiply-add over the 4 taps (the products are not rounded),
+SiLU, rounded to bf16, then y * rsqrt(sum(y^2) + eps) for q and k (v_rsq_f32). The
+first token group of a sequence (chunk 0, token group 0; packed: the sequence's
+first 8-token chunk) reads the initial conv state (when has_initial_state) and
+writes the final conv state (the raw inputs of the last 3 tokens); no other thread
+reads the state, so the in-place update needs no barrier. Read and write slots may
+differ so a prefix checkpoint can remain shared and read-only.
 """
 
 import flydsl.compiler as flyc

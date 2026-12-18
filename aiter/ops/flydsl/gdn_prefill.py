@@ -41,9 +41,9 @@ _HEAD_DIM = 128
 _CONV_WIDTH = 4
 _QKVZ_LAYOUT = "flat"
 # Per-rank (k heads, v heads) of Qwen3.8 GDN (16/48 heads) at TP1 and TP2: the only
-# head counts this kernel is tested and timed for. TP4 (4/12) is left out on purpose:
-# with its 8 KiB qkvz rows the time is 133 or 210 us on MI308X depending on where
-# qkvz and q/k/v sit relative to each other; 16 and 32 KiB rows (TP2, TP1) are stable.
+# head counts this kernel is tested for. TP4 (4/12) has no correctness coverage or
+# caller yet. (Its two time levels reported earlier were the GFX clock, not the
+# buffer placement: with a memset-only cache evictor MI308X drops to ~1.05 GHz.)
 _QWEN38_HEADS = ((16, 48), (8, 24))
 # HIP grid limit of the y dimension (one row per 128-token chunk of the batch)
 _MAX_GRID_Y = 65535
@@ -223,6 +223,12 @@ def flydsl_gdn_prefill_front(
     chunk of each sequence (no empty rows for a ragged batch). Without it, the op
     builds one (a device-to-host copy of the sequence lengths); without the 128 grid,
     it builds that grid from the metadata's host lengths (a host-to-device copy).
+    With ``metadata``, a batch of many short sequences runs the packed kernel when
+    that saves at least a quarter of the workgroups (decided from the metadata's
+    host lengths): it reads the metadata's ``GROUP_TOKENS`` (8) grid, built the same
+    way if missing, so pass 8 in ``block_sizes`` too (SGLang's (8, 16, 32, 64, 128)
+    does). The packed kernel is a second JIT compile per head pair and flag width;
+    a warm-up should include a short-sequence batch.
 
     Returns q, k (L2-normalised) ``[1, T, H, 128]`` and v ``[1, T, HV, 128]``, bf16,
     contiguous. Each live destination is updated in the same conv state pool;
