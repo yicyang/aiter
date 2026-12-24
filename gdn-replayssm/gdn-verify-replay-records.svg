@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 610" width="1000" height="610" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#1f2937">
+  <title>Fused GDN verify on ReplaySSM records</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+  </defs>
+  <rect width="1000" height="610" fill="#ffffff"/>
+  <text x="30" y="36" font-size="20" font-weight="bold">Fused GDN verify on ReplaySSM records</text>
+  <text x="30" y="58" fill="#64748b">One workgroup per (request, v-head), T draft tokens per request</text>
+
+  <!-- kernel frame -->
+  <rect x="250" y="80" width="500" height="250" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="5 4"/>
+  <text x="262" y="100" font-size="13" fill="#64748b">one FlyDSL launch</text>
+
+  <!-- inputs -->
+  <rect x="30" y="112" width="180" height="54" rx="6" fill="#dbeafe" stroke="#3b82f6"/>
+  <text x="120" y="135" text-anchor="middle" font-weight="bold">Checkpoint S₀</text>
+  <text x="120" y="154" text-anchor="middle" font-size="12">fp32, one per request</text>
+  <rect x="30" y="182" width="180" height="54" rx="6" fill="#dcfce7" stroke="#22c55e"/>
+  <text x="120" y="205" text-anchor="middle" font-weight="bold">n records (k, u, g)</text>
+  <text x="120" y="224" text-anchor="middle" font-size="12">one per accepted token</text>
+  <rect x="30" y="258" width="180" height="54" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="120" y="281" text-anchor="middle" font-weight="bold">in_proj rows</text>
+  <text x="120" y="300" text-anchor="middle" font-size="12">[q | k | v | z], [b | a]</text>
+
+  <!-- stages -->
+  <rect x="280" y="116" width="200" height="116" rx="6" fill="#ffffff" stroke="#475569"/>
+  <text x="380" y="140" text-anchor="middle" font-weight="bold">1. Rebuild the state</text>
+  <text x="380" y="166" text-anchor="middle" font-size="11.5" font-style="italic">S = e^C S₀ + Σ e^(C − Cⱼ) uⱼ kⱼᵀ</text>
+  <text x="380" y="192" text-anchor="middle" font-size="12">Cⱼ = g₀ + … + gⱼ,  C = last Cⱼ</text>
+  <text x="380" y="214" text-anchor="middle" font-size="12">records staged in LDS</text>
+  <rect x="280" y="258" width="200" height="54" rx="6" fill="#ffffff" stroke="#475569"/>
+  <text x="380" y="281" text-anchor="middle" font-weight="bold">Conv + SiLU</text>
+  <text x="380" y="300" text-anchor="middle" font-size="12">q, k, v of the T tokens</text>
+  <rect x="530" y="116" width="196" height="196" rx="6" fill="#ffffff" stroke="#475569"/>
+  <text x="628" y="140" text-anchor="middle" font-weight="bold">2. T recurrence steps</text>
+  <text x="628" y="172" text-anchor="middle" font-size="13" font-style="italic">S ← e^g S</text>
+  <text x="628" y="198" text-anchor="middle" font-size="13" font-style="italic">u = β (v − S k)</text>
+  <text x="628" y="224" text-anchor="middle" font-size="13" font-style="italic">S ← S + u kᵀ</text>
+  <text x="628" y="250" text-anchor="middle" font-size="13" font-style="italic">o = S q</text>
+  <text x="628" y="288" text-anchor="middle" font-size="12">S stays in registers</text>
+
+  <!-- outputs -->
+  <rect x="790" y="112" width="180" height="54" rx="6" fill="#ffffff" stroke="#3b82f6" stroke-dasharray="5 4"/>
+  <text x="880" y="135" text-anchor="middle" font-weight="bold">Checkpoint</text>
+  <text x="880" y="154" text-anchor="middle" font-size="12">written on a flush only</text>
+  <rect x="790" y="182" width="180" height="54" rx="6" fill="#ffedd5" stroke="#f97316"/>
+  <text x="880" y="205" text-anchor="middle" font-weight="bold">T new records</text>
+  <text x="880" y="224" text-anchor="middle" font-size="12">not T full states</text>
+  <rect x="790" y="258" width="180" height="54" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
+  <text x="880" y="281" text-anchor="middle" font-weight="bold">o, z, conv windows</text>
+  <text x="880" y="300" text-anchor="middle" font-size="12">as without records</text>
+
+  <g stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#a)">
+    <path d="M210 139H278"/><path d="M210 209H278"/><path d="M210 285H278"/>
+    <path d="M480 174H528"/><path d="M480 285H528"/>
+    <path d="M726 209H788"/><path d="M726 285H788"/>
+    <path d="M450 116V106H744V139H788" stroke="#3b82f6" stroke-dasharray="5 4"/>
+  </g>
+
+  <!-- ring -->
+  <text x="30" y="368" font-size="17" font-weight="bold">Where the records go</text>
+  <text x="290" y="368" fill="#64748b">capacity 16, T = 4. A step flushes when n + 2T &gt; 16.</text>
+
+  <text x="30" y="412" font-weight="bold">Append</text>
+  <text x="30" y="430" font-size="12" fill="#64748b">n = 4</text>
+  <g stroke="#ffffff" stroke-width="2">
+    <rect x="120" y="396" width="160" height="34" fill="#86efac"/>
+    <rect x="280" y="396" width="160" height="34" fill="#fdba74"/>
+    <rect x="440" y="396" width="320" height="34" fill="#e2e8f0"/>
+    <path d="M160 396v34M200 396v34M240 396v34M320 396v34M360 396v34M400 396v34M480 396v34M520 396v34M560 396v34M600 396v34M640 396v34M680 396v34M720 396v34"/>
+  </g>
+  <text x="780" y="409" font-size="13">New records at rows 4 to 7.</text>
+  <text x="780" y="427" font-size="13">The checkpoint is only read.</text>
+
+  <text x="30" y="482" font-weight="bold">Flush</text>
+  <text x="30" y="500" font-size="12" fill="#64748b">n = 12</text>
+  <g stroke="#ffffff" stroke-width="2">
+    <rect x="120" y="466" width="480" height="34" fill="#86efac"/>
+    <rect x="600" y="466" width="160" height="34" fill="#e2e8f0"/>
+    <path d="M160 466v34M200 466v34M240 466v34M280 466v34M320 466v34M360 466v34M400 466v34M440 466v34M480 466v34M520 466v34M560 466v34M640 466v34M680 466v34M720 466v34"/>
+    <rect x="120" y="520" width="160" height="34" fill="#fdba74"/>
+    <rect x="280" y="520" width="480" height="34" fill="#e2e8f0"/>
+    <path d="M160 520v34M200 520v34M240 520v34M320 520v34M360 520v34M400 520v34M440 520v34M480 520v34M520 520v34M560 520v34M600 520v34M640 520v34M680 520v34M720 520v34"/>
+  </g>
+  <text x="780" y="479" font-size="13">The 12 records are folded</text>
+  <text x="780" y="497" font-size="13">into the checkpoint.</text>
+  <text x="780" y="541" font-size="13">New records at rows 0 to 3.</text>
+  <text x="66" y="541" font-size="12" fill="#64748b">after</text>
+
+  <g font-size="12">
+    <rect x="120" y="576" width="14" height="14" fill="#86efac"/><text x="140" y="588">committed</text>
+    <rect x="230" y="576" width="14" height="14" fill="#fdba74"/><text x="250" y="588">written by this step</text>
+    <rect x="400" y="576" width="14" height="14" fill="#e2e8f0"/><text x="420" y="588">free or stale, never read</text>
+    <text x="720" y="588" fill="#64748b">The caller advances n afterwards.</text>
+  </g>
+</svg>

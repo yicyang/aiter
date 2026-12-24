@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 600" width="1000" height="600" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#1f2937">
+  <title>SGLang MTP verify of one GDN layer on ReplaySSM, before and after</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+  </defs>
+  <rect width="1000" height="600" fill="#ffffff"/>
+  <text x="30" y="36" font-size="20" font-weight="bold">MTP verify of one GDN layer under ReplaySSM</text>
+
+  <!-- before -->
+  <text x="30" y="76" font-size="16" font-weight="bold">Default</text>
+  <text x="120" y="76" fill="#64748b">three Triton launches; q/k/v and the gates go through HBM between them</text>
+  <g stroke="#94a3b8">
+    <rect x="30" y="94" width="120" height="60" rx="6" fill="#f1f5f9"/>
+    <rect x="210" y="94" width="150" height="60" rx="6" fill="#ffffff" stroke="#475569"/>
+    <rect x="420" y="94" width="150" height="60" rx="6" fill="#ffffff" stroke="#475569"/>
+    <rect x="630" y="94" width="190" height="60" rx="6" fill="#ffffff" stroke="#475569"/>
+    <rect x="880" y="94" width="90" height="60" rx="6" fill="#f1f5f9"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="90" y="129" font-weight="bold">in_proj</text>
+    <text x="285" y="120" font-weight="bold">Causal conv</text><text x="285" y="140" font-size="12">+ SiLU</text>
+    <text x="495" y="120" font-weight="bold">Gating</text><text x="495" y="140" font-size="12">decay, β</text>
+    <text x="725" y="120" font-weight="bold">ReplaySSM verify</text><text x="725" y="140" font-size="12">rebuild, T steps, records</text>
+    <text x="925" y="129" font-weight="bold">output</text>
+  </g>
+
+  <!-- after -->
+  <text x="30" y="206" font-size="16" font-weight="bold">ATOM_ENABLE_GDN_FUSED_DECODE=1</text>
+  <text x="410" y="206" fill="#64748b">one aiter FlyDSL launch</text>
+  <rect x="30" y="224" width="120" height="60" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
+  <rect x="210" y="224" width="610" height="60" rx="6" fill="#ffedd5" stroke="#f97316" stroke-width="1.6"/>
+  <rect x="880" y="224" width="90" height="60" rx="6" fill="#f1f5f9" stroke="#94a3b8"/>
+  <g text-anchor="middle">
+    <text x="90" y="259" font-weight="bold">in_proj</text>
+    <text x="515" y="250" font-weight="bold">Fused verify on ReplaySSM records</text>
+    <text x="515" y="270" font-size="12">conv + gating + rebuild + T steps + records, all inside one workgroup per v-head</text>
+    <text x="925" y="259" font-weight="bold">output</text>
+  </g>
+  <g stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#a)">
+    <path d="M150 124H208"/><path d="M360 124H418"/><path d="M570 124H628"/><path d="M820 124H878"/>
+    <path d="M150 254H208"/><path d="M820 254H878"/>
+  </g>
+
+  <!-- state -->
+  <text x="30" y="336" font-size="16" font-weight="bold">State between steps</text>
+  <text x="245" y="336" fill="#64748b">the same for both, except the axis order of the checkpoint</text>
+
+  <rect x="30" y="358" width="280" height="96" rx="6" fill="#dbeafe" stroke="#3b82f6"/>
+  <text x="170" y="382" text-anchor="middle" font-weight="bold">Live slot: checkpoint</text>
+  <text x="170" y="408" text-anchor="middle" font-size="13">default [K, V], fused [V, K]</text>
+  <text x="170" y="434" text-anchor="middle" font-size="12">chosen together with the verify</text>
+  <rect x="30" y="474" width="280" height="60" rx="6" fill="#dcfce7" stroke="#22c55e"/>
+  <text x="170" y="498" text-anchor="middle" font-weight="bold">Records (k, u, g) + cursor</text>
+  <text x="170" y="518" text-anchor="middle" font-size="12">verify appends T per step</text>
+
+  <rect x="380" y="474" width="250" height="60" rx="6" fill="#ffffff" stroke="#475569"/>
+  <text x="505" y="498" text-anchor="middle" font-weight="bold">Commit</text>
+  <text x="505" y="518" text-anchor="middle" font-size="12">cursor moves, no state copy</text>
+
+  <rect x="380" y="358" width="250" height="96" rx="6" fill="#ffffff" stroke="#475569"/>
+  <text x="505" y="382" text-anchor="middle" font-weight="bold">replayssm_materialize</text>
+  <text x="505" y="406" text-anchor="middle" font-size="12">[K, V]:  sum of k uᵀ</text>
+  <text x="505" y="424" text-anchor="middle" font-size="12">[V, K]:  sum of u kᵀ (buffers swapped)</text>
+  <text x="505" y="444" text-anchor="middle" font-size="12">same kernel for both</text>
+
+  <rect x="700" y="358" width="270" height="96" rx="6" fill="#f3e8ff" stroke="#a855f7"/>
+  <text x="835" y="382" text-anchor="middle" font-weight="bold">Radix cache track slot</text>
+  <text x="835" y="408" text-anchor="middle" font-size="13">full state at the tracked token</text>
+  <text x="835" y="434" text-anchor="middle" font-size="12">later requests with this prefix start here</text>
+
+  <g stroke="#475569" stroke-width="1.6" fill="none" marker-end="url(#a)">
+    <path d="M310 406H378"/><path d="M630 406H698"/>
+    <path d="M310 494H344V430H378"/>
+    <path d="M380 516H312"/>
+  </g>
+  <text x="30" y="566" font-size="12" fill="#64748b">With ATOM_ENABLE_REPLAYSSM=0 the fused verify writes T full states per step instead,</text>
+  <text x="30" y="584" font-size="12" fill="#64748b">and the commit copies the accepted one to the live slot.</text>
+</svg>
